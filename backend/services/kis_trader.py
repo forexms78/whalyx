@@ -1,10 +1,14 @@
+import hashlib
 import os
+import threading
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 _KST = ZoneInfo("Asia/Seoul")
 
 import requests
+
+from backend.services.db_cache import db_get_stale, db_set
 
 APP_KEY = os.getenv("KIS_APP_KEY", "")
 APP_SECRET = os.getenv("KIS_APP_SECRET", "")
@@ -21,23 +25,57 @@ BASE_URL = (
     else "https://openapi.koreainvestment.com:9443"
 )
 
-_token_cache: dict = {"token": None, "expires_at": None}
+_token_cache: dict = {"token": None, "expires_at": None, "failed_at": None}
+_token_lock = threading.Lock()
+# 서버·앱키별로 칸을 나눈다 — 모의/실전 전환이나 키 재발급 뒤 옛 토큰을 쓰지 않게
+_TOKEN_DB_KEY = "kis_token_" + hashlib.sha256(f"{BASE_URL}|{APP_KEY}|{APP_SECRET}".encode()).hexdigest()[:12]
+_EXPIRY_MARGIN = timedelta(minutes=10)
+_RETRY_AFTER = timedelta(seconds=60)  # KIS 발급 한도(1분 1회)와 같은 간격
+
+
+def _expires_at(data: dict, now: datetime) -> datetime:
+    """KIS 응답의 만료 시각. 6시간 안에 다시 요청하면 KIS가 기존 토큰을 원래 만료 그대로 돌려주므로 추정하지 않는다."""
+    raw = data.get("access_token_token_expired")  # KST 'YYYY-MM-DD HH:MM:SS'
+    exp = (datetime.strptime(raw, "%Y-%m-%d %H:%M:%S").replace(tzinfo=_KST) if raw
+           else now + timedelta(seconds=int(data.get("expires_in", 86400))))
+    return exp - _EXPIRY_MARGIN
 
 
 def get_access_token() -> str:
-    now = datetime.now(_KST)
-    if _token_cache["token"] and _token_cache["expires_at"] and now < _token_cache["expires_at"]:
-        return _token_cache["token"]
-    res = requests.post(
-        f"{BASE_URL}/oauth2/tokenP",
-        json={"grant_type": "client_credentials", "appkey": APP_KEY, "appsecret": APP_SECRET},
-        timeout=10,
-    )
-    res.raise_for_status()
-    data = res.json()
-    _token_cache["token"] = data["access_token"]
-    _token_cache["expires_at"] = now + timedelta(hours=23)
-    return _token_cache["token"]
+    """메모리 → Supabase api_cache → 신규 발급 순으로 토큰을 재사용한다.
+
+    Render 무료 서버는 잠들었다 깨면 새 프로세스라 메모리 캐시가 비어,
+    예전엔 깰 때마다 토큰을 새로 받았다(발급 알림 반복). 락은 콜드스타트 때
+    warm_all_caches 스레드들이 동시에 발급 요청하는 것을 막고, 발급 실패 뒤 60초는
+    대기 중인 호출자들이 타임아웃을 하나씩 다시 기다리지 않게 바로 실패시킨다.
+    ponytail: KIS가 유효기간 중 토큰을 폐기하면 만료까지 그 토큰을 쓴다 — 그런 일이 생기면 401 시 db 칸 삭제 후 재발급 추가.
+    """
+    with _token_lock:
+        now = datetime.now(_KST)
+        if _token_cache["token"] and now < _token_cache["expires_at"]:
+            return _token_cache["token"]
+        cached = db_get_stale(_TOKEN_DB_KEY)
+        if cached and cached.get("token") and now < datetime.fromisoformat(cached["expires_at"]):
+            _token_cache["token"] = cached["token"]
+            _token_cache["expires_at"] = datetime.fromisoformat(cached["expires_at"])
+            return _token_cache["token"]
+        if _token_cache["failed_at"] and now - _token_cache["failed_at"] < _RETRY_AFTER:
+            raise RuntimeError("KIS 토큰 발급이 방금 실패해 60초 동안 재시도하지 않습니다")
+        try:
+            res = requests.post(
+                f"{BASE_URL}/oauth2/tokenP",
+                json={"grant_type": "client_credentials", "appkey": APP_KEY, "appsecret": APP_SECRET},
+                timeout=10,
+            )
+            res.raise_for_status()
+            data = res.json()
+            token, expires_at = data["access_token"], _expires_at(data, now)
+        except Exception:
+            _token_cache["failed_at"] = now
+            raise
+        _token_cache.update(token=token, expires_at=expires_at, failed_at=None)
+        db_set(_TOKEN_DB_KEY, {"token": token, "expires_at": expires_at.isoformat()})
+        return token
 
 
 def _headers(tr_id: str) -> dict:

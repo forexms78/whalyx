@@ -64,11 +64,11 @@ def debug_env():
     key = os.getenv("GEMINI_API_KEY", "")
     sb_url = os.getenv("SUPABASE_URL", "")
     sb_key = os.getenv("SUPABASE_KEY", "")
+    # 공개 엔드포인트 — 키·주소는 설정 여부만 내보낸다
     return {
         "GEMINI_API_KEY_set": bool(key),
-        "GEMINI_API_KEY_prefix": key[:8] + "..." if key else "NOT SET",
-        "SUPABASE_URL": sb_url[:40] + "..." if sb_url else "NOT SET",
-        "SUPABASE_KEY_prefix": sb_key[:20] + "..." if sb_key else "NOT SET",
+        "SUPABASE_URL_set": bool(sb_url),
+        "SUPABASE_KEY_set": bool(sb_key),
         "BOK_API_KEY_set": bool(os.getenv("BOK_API_KEY")),
         "FINNHUB_API_KEY_set": bool(os.getenv("FINNHUB_API_KEY")),
         "FRED_API_KEY_set": bool(os.getenv("FRED_API_KEY")),
@@ -85,7 +85,7 @@ async def debug_kis():
         "BASE_URL": BASE_URL,
         "KIS_MOCK_env": os.getenv("KIS_MOCK", "(not set)"),
         "APP_KEY_set": bool(APP_KEY),
-        "ACCOUNT_NO": ACCOUNT_NO,
+        "ACCOUNT_NO_set": bool(ACCOUNT_NO),  # 공개 엔드포인트 — 계좌번호 노출 금지
     }
     try:
         from backend.services.kis_trader import get_access_token
