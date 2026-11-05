@@ -26,9 +26,18 @@ def _fake_kis(token="T1", expired=FAR):
 
 
 def _patched(store, post):
-    return mock.patch.multiple(kt, db_get_stale=lambda k: store.get(k),
+    return mock.patch.multiple(kt, KIS_DISABLED=False, db_get_stale=lambda k: store.get(k),
                                db_set=lambda k, v: store.__setitem__(k, v),
                                requests=mock.Mock(post=post))
+
+
+def test_disabled_never_requests_token():
+    post = _fake_kis()
+    with _patched({}, post), mock.patch.object(kt, "KIS_DISABLED", True):
+        _reset()
+        with pytest.raises(RuntimeError):
+            kt.get_access_token()
+        assert post.call_count == 0
 
 
 def test_reuses_db_token_after_restart_and_issues_once_under_concurrency():

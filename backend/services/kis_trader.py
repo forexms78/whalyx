@@ -19,6 +19,8 @@ IS_MOCK = os.getenv("KIS_MOCK", "true").lower() == "true"
 
 # 매매 주문(buy/sell market order) 전체 차단 — 데이터 조회 API는 정상 사용
 TRADING_DISABLED = True
+# KIS 연동 전체 차단(토큰 발급 포함) — Whalyx 당분간 미사용. 호출자는 예외를 받아 Yahoo로 폴백한다. 다시 쓰려면 False
+KIS_DISABLED = True
 
 BASE_URL = (
     "https://openapivts.koreainvestment.com:29443" if IS_MOCK
@@ -50,6 +52,8 @@ def get_access_token() -> str:
     대기 중인 호출자들이 타임아웃을 하나씩 다시 기다리지 않게 바로 실패시킨다.
     ponytail: KIS가 유효기간 중 토큰을 폐기하면 만료까지 그 토큰을 쓴다 — 그런 일이 생기면 401 시 db 칸 삭제 후 재발급 추가.
     """
+    if KIS_DISABLED:
+        raise RuntimeError("KIS 연동이 꺼져 있습니다 (KIS_DISABLED)")
     with _token_lock:
         now = datetime.now(_KST)
         if _token_cache["token"] and now < _token_cache["expires_at"]:
