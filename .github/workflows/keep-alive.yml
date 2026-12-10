@@ -5,6 +5,8 @@ name: Keep Render alive
 #
 # GitHub Actions cron은 트래픽 많은 시간엔 5~10분 지연될 수 있으므로
 # 안전 마진을 두고 10분 주기로 설정. 5분 미만 주기는 GitHub이 거부한다.
+# 저장소에 60일 동안 커밋이 없으면 GitHub이 이 예약을 끈다(disabled_inactivity). 다시 켠 뒤에도
+# 예약이 안 돌면 이 파일을 고쳐 푸시해 다시 등록한다(2026-12-10 실제로 겪음).
 
 on:
   schedule:
