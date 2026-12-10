@@ -829,8 +829,22 @@ async def warm_all_caches():
         asyncio.create_task(refresh_etf_launches_us())
 
 
+async def keep_awake():
+    """Render 무료 인스턴스는 15분 동안 들어오는 요청이 없으면 잠들어 스케줄러도 멈춘다 — 자기 공개 주소를 불러 깨어 있게 한다.
+    ponytail: 깨어 있는 동안만 유지한다. 이미 잠들었으면 깨우지 못하므로 GitHub Actions keep-alive 를 예비로 둔다."""
+    import os, requests
+    url = os.getenv("RENDER_EXTERNAL_URL")  # Render 가 웹 서비스에 넣어 주는 공개 주소, 로컬에선 없음
+    if not url:
+        return
+    try:
+        await _run_sync(lambda: requests.get(url.rstrip("/") + "/", timeout=30))
+    except Exception as e:
+        logger.warning(f"[scheduler] keep_awake 실패: {e}")
+
+
 def create_scheduler() -> AsyncIOScheduler:
     scheduler = AsyncIOScheduler(timezone="UTC")
+    scheduler.add_job(keep_awake, "interval", minutes=10, id="keep_awake", max_instances=1)
     # ── Gemini 없음 (빠른 주기) ─────────────────────────────
     scheduler.add_job(refresh_investors,     "interval", minutes=10, id="investors",     max_instances=1)
     scheduler.add_job(refresh_stocks_hot,    "interval", minutes=10, id="stocks_hot",    max_instances=1)
