@@ -184,7 +184,7 @@ GET  /money-flow              # 자산군 30일 수익률 + 금리 환경
 GET  /crypto                  # 코인 시세 + 7일 sparkline
 GET  /realestate              # 한국 부동산 지표
 GET  /commodities             # 원자재 시세
-GET  /mylab/portfolio         # 내 포트폴리오 실시간 평가 (인증)
+GET  /mylab/portfolio         # 내 포트폴리오 실시간 평가 (X-MyLab-Password 헤더)
 POST /admin/refresh-etf-signals   # ETF 시그널 캐시 즉시 갱신
 ```
 
@@ -233,6 +233,7 @@ NEXT_PUBLIC_API_URL=http://localhost:8000 npm run dev
 
 | 버전 | 날짜 | 내용 |
 |------|------|------|
+| v1.20.7 | 2026-12-10 | fix — My Lab 개인 포트폴리오 데이터가 비밀번호 없이 공개되던 문제 수정: /mylab/* 읽기는 X-MyLab-Password 헤더가 맞아야 열림(서버 암호 미설정 시 거부), /debug/* 는 X-Admin-Token(ADMIN_TOKEN) 필수 |
 | v1.20.6 | 2026-12-08 | chore — MIT 라이선스(LICENSE) 추가 |
 | v1.20.5 | 2026-11-05 | chore — Whalyx 당분간 미사용으로 한국투자증권 연동 전체 차단(KIS_DISABLED, 토큰 발급 0). 다시 쓰려면 kis_trader.py 의 KIS_DISABLED = False |
 | v1.20.4 | 2026-11-05 | fix — 한국투자증권 접근토큰을 Supabase에 보관해 서버가 잠들었다 깰 때마다 새로 발급하던 문제 수정(동시 발급 방지 락 포함), 만료 시각은 KIS 응답 값 사용, 발급 실패 뒤 60초 재시도 중지. /debug/kis·/debug/env 응답에서 계좌번호·Supabase 주소·키 앞부분 제거 |

@@ -5,7 +5,21 @@ import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip } from "recharts";
 import { useT } from "@/contexts/LanguageContext";
 
 const API = process.env.NEXT_PUBLIC_API_URL;
-const AUTH_KEY = "mylab_auth";
+const AUTH_KEY = "mylab_pw";
+const LOCK_EVENT = "mylab:lock";
+
+// 모든 My Lab 읽기에 비밀번호 헤더를 싣는다. 401 이면 저장값을 지우고 게이트로 돌린다.
+function mylabFetch(path: string): Promise<Response> {
+  const pw = sessionStorage.getItem(AUTH_KEY) ?? "";
+  return fetch(`${API}/mylab/${path}`, { headers: { "X-MyLab-Password": encodeURIComponent(pw) } }).then(r => {
+    if (r.status === 401) {
+      sessionStorage.removeItem(AUTH_KEY);
+      window.dispatchEvent(new Event(LOCK_EVENT));
+      throw new Error("unauthorized");
+    }
+    return r;
+  });
+}
 
 interface Holding {
   name: string;
@@ -128,7 +142,7 @@ function LockGate({ onUnlock }: { onUnlock: () => void }) {
         body: JSON.stringify({ password: pw }),
       });
       if (res.ok) {
-        localStorage.setItem(AUTH_KEY, "1");
+        sessionStorage.setItem(AUTH_KEY, pw);
         onUnlock();
       } else {
         setError(t("mylab.lock.wrong"));
@@ -353,7 +367,7 @@ function SnapshotHistoryView() {
   const [loadingContent, setLoadingContent] = useState(false);
 
   useEffect(() => {
-    fetch(`${API}/mylab/snapshots`)
+    mylabFetch("snapshots")
       .then(r => r.json())
       .then(d => setSnapshots(d.files || []))
       .catch(() => {})
@@ -362,7 +376,7 @@ function SnapshotHistoryView() {
 
   function handleSelect(file: SnapshotFile) {
     setLoadingContent(true);
-    fetch(`${API}/mylab/snapshots/${file.name}`)
+    mylabFetch(`snapshots/${encodeURIComponent(file.name)}`)
       .then(r => r.json())
       .then(d => {
         const parsed = parseSnapshotMd(d.content || "");
@@ -590,7 +604,7 @@ function RebalanceView({ portfolio }: { portfolio: PortfolioData }) {
   const [reb, setReb] = useState<RebalanceData | null>(null);
   const [loading, setLoading] = useState(true);
   useEffect(() => {
-    fetch(`${API}/mylab/rebalance`).then(r => r.json()).then(setReb).catch(() => setReb({ exists: false })).finally(() => setLoading(false));
+    mylabFetch("rebalance").then(r => r.json()).then(setReb).catch(() => setReb({ exists: false })).finally(() => setLoading(false));
   }, []);
   if (loading) return <div style={{ padding: "40px 0", textAlign: "center", color: "var(--text-muted)" }}>...</div>;
   if (!reb?.exists) return <div style={{ padding: "60px 0", textAlign: "center", color: "var(--text-muted)", fontSize: 13 }}>아직 6번모드 분석이 없습니다</div>;
@@ -621,14 +635,17 @@ export default function MyLabSection() {
   const [mainView, setMainView] = useState<MainView>("portfolio");
 
   useEffect(() => {
-    if (localStorage.getItem(AUTH_KEY) === "1") setUnlocked(true);
+    if (sessionStorage.getItem(AUTH_KEY)) setUnlocked(true);
+    const lock = () => { setUnlocked(false); setPortfolio(null); };
+    window.addEventListener(LOCK_EVENT, lock);
+    return () => window.removeEventListener(LOCK_EVENT, lock);
   }, []);
 
   useEffect(() => {
     if (!unlocked) return;
     setLoading(true);
     setError(false);
-    fetch(`${API}/mylab/portfolio`)
+    mylabFetch("portfolio")
       .then(r => { if (!r.ok) throw new Error(); return r.json(); })
       .then(setPortfolio)
       .catch(() => setError(true))

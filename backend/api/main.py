@@ -1,9 +1,10 @@
 import asyncio
+import hmac
 import os
 import time
 from contextlib import asynccontextmanager
 from concurrent.futures import ThreadPoolExecutor
-from fastapi import FastAPI, HTTPException, Header, Request
+from fastapi import Depends, FastAPI, HTTPException, Header, Request
 from fastapi.middleware.cors import CORSMiddleware
 
 from backend.services.investors import get_investor
@@ -58,13 +59,20 @@ def health_check():
     return {"status": "ok", "service": "Whalyx API", "version": "3.2.0"}
 
 
-@app.get("/debug/env")
+def _require_admin_token(x_admin_token: str | None = Header(None, alias="X-Admin-Token")):
+    """진단용 /debug/* 보호 — ADMIN_TOKEN 이 비어 있으면 거부(fail closed)"""
+    expected = os.getenv("ADMIN_TOKEN", "")
+    if not expected or not hmac.compare_digest((x_admin_token or "").encode(), expected.encode()):
+        raise HTTPException(status_code=401, detail="invalid admin token")
+
+
+@app.get("/debug/env", dependencies=[Depends(_require_admin_token)])
 def debug_env():
     import os
     key = os.getenv("GEMINI_API_KEY", "")
     sb_url = os.getenv("SUPABASE_URL", "")
     sb_key = os.getenv("SUPABASE_KEY", "")
-    # 공개 엔드포인트 — 키·주소는 설정 여부만 내보낸다
+    # 키·주소는 설정 여부만 내보낸다
     return {
         "GEMINI_API_KEY_set": bool(key),
         "SUPABASE_URL_set": bool(sb_url),
@@ -75,7 +83,7 @@ def debug_env():
     }
 
 
-@app.get("/debug/kis")
+@app.get("/debug/kis", dependencies=[Depends(_require_admin_token)])
 async def debug_kis():
     """KIS 설정 확인 + 토큰 발급 테스트"""
     import os
@@ -98,7 +106,7 @@ async def debug_kis():
     return result
 
 
-@app.get("/debug/kis-vs-yahoo")
+@app.get("/debug/kis-vs-yahoo", dependencies=[Depends(_require_admin_token)])
 async def debug_kis_vs_yahoo(ticker: str = "005930.KS"):
     """동일 시점 KIS vs Yahoo 시세 비교 — 신선도·지연·가격 차이 측정.
 
@@ -175,7 +183,7 @@ async def debug_kis_vs_yahoo(ticker: str = "005930.KS"):
     }
 
 
-@app.get("/debug/gemini")
+@app.get("/debug/gemini", dependencies=[Depends(_require_admin_token)])
 async def debug_gemini():
     """Gemini 직접 호출 테스트 — 에러 메시지 노출"""
     try:
@@ -900,6 +908,14 @@ async def review_weekly_trend():
 # My Lab (GitHub stock78 분석 파일 연동)
 # ─────────────────────────────────────────────
 
+def _require_mylab(x_mylab_password: str | None = Header(None, alias="X-MyLab-Password")):
+    """My Lab 읽기 보호 — 헤더 값은 encodeURIComponent 된 비밀번호(한글 암호도 헤더에 실을 수 있게)"""
+    from urllib.parse import unquote
+    from backend.services.mylab import check_password
+    if not check_password(unquote(x_mylab_password or "")):
+        raise HTTPException(status_code=401, detail="비밀번호가 필요합니다")
+
+
 @app.post("/mylab/auth")
 async def mylab_auth(request: Request):
     """My Lab 비밀번호 인증 — MYLAB_PASSWORD 환경변수와 비교"""
@@ -911,14 +927,14 @@ async def mylab_auth(request: Request):
     raise HTTPException(status_code=401, detail="비밀번호가 틀렸습니다")
 
 
-@app.get("/mylab/portfolio")
+@app.get("/mylab/portfolio", dependencies=[Depends(_require_mylab)])
 async def mylab_portfolio():
     """portfolio.md 파싱 → 구조화된 포트폴리오 대시보드 데이터"""
     from backend.services.mylab import parse_portfolio
     return await _run(parse_portfolio)
 
 
-@app.get("/mylab/analyses")
+@app.get("/mylab/analyses", dependencies=[Depends(_require_mylab)])
 async def mylab_list():
     """stock78/analyses/ 폴더 MD 파일 목록"""
     from backend.services.mylab import list_analyses
@@ -926,7 +942,7 @@ async def mylab_list():
     return {"files": files}
 
 
-@app.get("/mylab/analyses/{filename}")
+@app.get("/mylab/analyses/{filename}", dependencies=[Depends(_require_mylab)])
 async def mylab_content(filename: str):
     """특정 분석 MD 파일 내용 반환"""
     from backend.services.mylab import get_analysis_content
@@ -936,14 +952,14 @@ async def mylab_content(filename: str):
     return result
 
 
-@app.get("/mylab/rebalance")
+@app.get("/mylab/rebalance", dependencies=[Depends(_require_mylab)])
 async def mylab_rebalance():
     """최신 리밸런싱 추천 JSON 반환 (없으면 exists: false)"""
     from backend.services.mylab import get_latest_rebalance
     return await _run(get_latest_rebalance)
 
 
-@app.get("/mylab/snapshots")
+@app.get("/mylab/snapshots", dependencies=[Depends(_require_mylab)])
 async def mylab_snapshots():
     """stock78/snapshots/ 폴더의 포트폴리오 스냅샷 목록"""
     from backend.services.mylab import list_snapshots
@@ -951,7 +967,7 @@ async def mylab_snapshots():
     return {"files": files}
 
 
-@app.get("/mylab/snapshots/{filename}")
+@app.get("/mylab/snapshots/{filename}", dependencies=[Depends(_require_mylab)])
 async def mylab_snapshot_content(filename: str):
     """특정 스냅샷 파일 내용 반환"""
     from backend.services.mylab import get_snapshot_content

@@ -1,5 +1,6 @@
 """My Lab — GitHub stock78 repo 분석 파일 연동 서비스"""
 import base64
+import hmac
 import json as _json
 import os
 from typing import Optional
@@ -95,9 +96,9 @@ def get_analysis_content(filename: str) -> Optional[dict]:
 
 def check_password(password: str) -> bool:
     """MYLAB_PASSWORD 환경변수와 비교"""
-    if not MYLAB_PASSWORD:
+    if not MYLAB_PASSWORD or not isinstance(password, str):
         return False
-    return password == MYLAB_PASSWORD
+    return hmac.compare_digest(password.encode("utf-8", "surrogatepass"), MYLAB_PASSWORD.encode("utf-8", "surrogatepass"))
 
 
 def list_snapshots() -> list[dict]:
