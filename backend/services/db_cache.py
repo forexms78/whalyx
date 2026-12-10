@@ -87,17 +87,31 @@ def db_get_stale(key: str) -> dict | list | None:
         return None
 
 
-def db_set(key: str, data: dict | list) -> None:
+def db_set(key: str, data: dict | list) -> bool:
     """Supabase api_cache 테이블에 캐시 저장 (upsert).
-    실패해도 조용히 무시 — 메모리 캐시로 폴백."""
+    실패해도 조용히 무시 — 메모리 캐시로 폴백. Returns: 저장 성공 여부."""
     client = _get_client()
     if not client:
-        return
+        return False
     try:
         client.table("api_cache").upsert({
             "key": key,
             "data": data,
             "updated_at": datetime.now(timezone.utc).isoformat(),
         }).execute()
+        return True
     except Exception:
-        pass
+        return False
+
+
+def select_all(build, page: int = 1000) -> list:
+    """Supabase 응답 상한(기본 1,000행)에 잘리지 않게 .range() 로 page 행씩 끝까지 읽는다.
+    build: 부를 때마다 새 쿼리를 만드는 함수 — .range() 는 쿼리에 파라미터를 덧붙여서 같은 쿼리를 다시 쓸 수 없다.
+    페이지가 겹치거나 빠지지 않게 build 안에서 유일한 열(id)까지 order 해야 한다.
+    ponytail: 서버 max_rows 를 1,000 보다 작게 바꾸면 첫 페이지에서 멈춘다 — 그때 page 를 같이 낮춘다."""
+    rows: list = []
+    while True:
+        chunk = build().range(len(rows), len(rows) + page - 1).execute().data or []
+        rows += chunk
+        if len(chunk) < page:
+            return rows

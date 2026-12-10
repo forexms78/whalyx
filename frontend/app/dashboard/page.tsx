@@ -23,10 +23,11 @@ const StockModal         = dynamic(() => import("@/components/StockModal"));
 const ETFHoldingsModal   = dynamic(() => import("@/components/ETFHoldingsModal"));
 const ForeignFlowSection = dynamic(() => import("@/components/ForeignFlowSection"));
 const EtfLaunchSection   = dynamic(() => import("@/components/EtfLaunchSection"));
+const ReviewSection      = dynamic(() => import("@/components/ReviewSection"));
 
 const API = process.env.NEXT_PUBLIC_API_URL;
 
-type Tab = "investors" | "markets" | "etfLaunch" | "foreign" | "mylab";
+type Tab = "investors" | "review" | "markets" | "etfLaunch" | "foreign" | "mylab";
 type MarketTab = "etf" | "stocks" | "crypto" | "realestate" | "commodities" | "bonds" | "rates";
 
 function fmtTime(d: Date) {
@@ -154,6 +155,7 @@ export default function Home() {
 
   const tabs: { id: Tab; label: string }[] = [
     { id: "investors", label: t("tab.investors") },
+    { id: "review",    label: t("tab.review")    },
     { id: "markets",   label: t("tab.markets")   },
     { id: "etfLaunch", label: t("tab.etfLaunch") },
     { id: "foreign",   label: t("tab.foreign")   },
@@ -345,6 +347,9 @@ export default function Home() {
             />
           </div>
         )}
+
+        {/* AI 회고 — 추천 채점·S&P 500 대비·실패에서 생긴 규칙 */}
+        {activeTab === "review" && <ReviewSection />}
 
         {/* 마켓 (통합) */}
         {activeTab === "markets" && (

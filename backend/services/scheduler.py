@@ -703,6 +703,7 @@ async def refresh_review_cycle():
       2. analyze_failures: 빗나간 케이스만 Gemini로 root_cause·avoid_rule 생성
     실패 분석은 Gemini 호출 비용 절감을 위해 horizon당 최대 10건 cap."""
     from backend.services.prediction_tracker import verify_past_predictions, analyze_failures
+    await refresh_spy_closes()   # 회고 화면의 S&P 500 대비 계산용 — 실패해도 채점은 계속
     try:
         v = await _run_sync(verify_past_predictions)
         logger.info(f"[OK] [scheduler] review verify 완료: {v}")
@@ -710,6 +711,19 @@ async def refresh_review_cycle():
         logger.info(f"[OK] [scheduler] review analyze 완료: {a}")
     except Exception as e:
         logger.error(f"[FAIL] [scheduler] review_cycle 실패: {e}")
+
+
+async def refresh_spy_closes():
+    """SPY 일봉 종가 → api_cache spy_closes (회고 S&P 500 대비 계산용)"""
+    from backend.services.prediction_tracker import refresh_spy_closes as _refresh
+    try:
+        n = await _run_sync(_refresh)
+        if n:
+            logger.info(f"[OK] [scheduler] spy_closes 갱신: {n}일")
+        else:   # 조회 또는 저장 실패 — 캐시는 그대로
+            logger.error("[FAIL] [scheduler] spy_closes 갱신 실패: 조회 또는 저장 실패")
+    except Exception as e:
+        logger.error(f"[FAIL] [scheduler] spy_closes 갱신 실패: {e}")
 
 
 async def send_telegram_morning():
@@ -797,6 +811,12 @@ async def warm_all_caches():
     if not await _run_sync(db_get, f"stock_detail_{get_hot_tickers()[0]}_30d", _SIX_HOURS_SEC):
         logger.info("[WARMUP] [scheduler] hot_stock_details 미스/6시간 경과 → 즉시 1회 실행")
         asyncio.create_task(refresh_hot_stock_details())
+
+    # 회고 S&P 500 대비 — 하루 한 번(review_cycle) 갱신이라 재시작이 잦으면 비거나 묵을 수 있다 → 없거나 하루 넘었으면 1회
+    from backend.services.prediction_tracker import SPY_CACHE_KEY
+    if not await _run_sync(db_get, SPY_CACHE_KEY, 86400):
+        logger.info("[WARMUP] [scheduler] spy_closes 미스/하루 경과 → 즉시 1회 실행")
+        asyncio.create_task(refresh_spy_closes())
 
     el_kr_cached = await _run_sync(db_get_stale, "etf_launches_kr")
     if not el_kr_cached:

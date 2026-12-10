@@ -184,6 +184,8 @@ GET  /money-flow              # 자산군 30일 수익률 + 금리 환경
 GET  /crypto                  # 코인 시세 + 7일 sparkline
 GET  /realestate              # 한국 부동산 지표
 GET  /commodities             # 원자재 시세
+GET  /review/summary          # AI 추천 적중률 — 기간별, S&P 500 대비 포함
+GET  /review/snapshots        # 채점된 추천 목록 (?horizon=1d|7d|30d), 빗나간 이유 포함
 GET  /mylab/portfolio         # 내 포트폴리오 실시간 평가 (POST /mylab/auth 로 받은 X-MyLab-Token)
 POST /admin/refresh-etf-signals   # ETF 시그널 캐시 즉시 갱신
 ```
@@ -233,6 +235,7 @@ NEXT_PUBLIC_API_URL=http://localhost:8000 npm run dev
 
 | 버전 | 날짜 | 내용 |
 |------|------|------|
+| v1.22.0 | 2026-12-10 | feat — AI 회고 탭: 대시보드에서 추천 적중률을 '오르면 적중'과 'S&P 500보다 나으면 적중' 두 기준으로 보고, 주별 추이·틀린 뒤 생긴 규칙·최근 채점된 추천(빗나간 이유)을 확인 · S&P 500 대비는 SPY 일봉으로 읽을 때 계산(표 구조 변경 없음) · 회고 집계가 1,000행을 넘어도 잘리지 않음 |
 | v1.21.0 | 2026-12-10 | feat — 무료 등급 맞춤: Gemini 3.1 Flash Lite 로 전환·하루 호출 약 850→110회(묶음 호출·주기 조정·하루 상한 450), 실패 시 직전 값 유지 · AI 추천 채점이 서버가 꺼진 날도 만기일 이후 첫 거래일 종가로 따라잡음 · My Lab 은 12시간 출입증 방식, 로그인 대입 제한 · ETF 상세·관리 주소 공개 호출 차단 |
 | v1.20.7 | 2026-12-10 | fix — My Lab 개인 포트폴리오 데이터가 비밀번호 없이 공개되던 문제 수정: /mylab/* 읽기는 X-MyLab-Password 헤더가 맞아야 열림(서버 암호 미설정 시 거부), /debug/* 는 X-Admin-Token(ADMIN_TOKEN) 필수 |
 | v1.20.6 | 2026-12-08 | chore — MIT 라이선스(LICENSE) 추가 |

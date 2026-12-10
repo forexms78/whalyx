@@ -18,10 +18,10 @@ import logging
 import time
 import json
 import re
-from datetime import datetime, date, timedelta, timezone
+from datetime import datetime, date, time, timedelta, timezone
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-from backend.services.db_cache import _get_client
+from backend.services.db_cache import _get_client, select_all
 from backend.utils.gemini import call_gemini
 
 logger = logging.getLogger(__name__)
@@ -69,6 +69,8 @@ def save_snapshot(picks_result: dict) -> int:
                 "ticker":        ticker,
                 "pick_type":     pick_type,
                 "entry_price":   float(price),
+                # 같은 날 다시 저장하면 진입가가 덮이므로 저장 시각도 같이 갱신 — SPY 기준일(_spy_base)이 진입가 시점을 따른다
+                "created_at":    datetime.now(timezone.utc).isoformat(),
                 "momentum_30d":  card.get("momentum_30d"),
                 "sentiment":     card.get("sentiment"),
                 "volume_ratio":  card.get("volume_ratio"),
@@ -212,6 +214,115 @@ def verify_past_predictions() -> dict:
 
 
 # ─────────────────────────────────────────────────────────────
+# 2-1. S&P 500(SPY) 대비 — 컬럼 저장 없이 읽을 때 계산
+# ─────────────────────────────────────────────────────────────
+
+SPY_CACHE_KEY = "spy_closes"   # api_cache: {"YYYY-MM-DD": 종가}
+SPY_FETCH_DAYS = 400           # 한 번에 받는 기간 — 기존 캐시와 합쳐 옛 날짜도 남긴다
+HORIZON_DAYS = {"1d": 1, "7d": 7, "30d": 30}
+# ponytail: 미국장 마감 16:00 ET 를 21:00 UTC(겨울 시간)로 근사 — 서머타임(20:00 UTC)·조기 마감일엔 그 사이 저장분이 하루 앞 종가를 쓴다.
+# 정확히 하려면 zoneinfo("America/New_York") 16:00 으로 바꾼다(slim 이미지는 tzdata 필요).
+SPY_CLOSE_UTC = time(21, 0)
+
+
+def refresh_spy_closes() -> int:
+    """SPY 일봉 종가를 api_cache 에 저장(기존 값과 합침). 스케줄러 전용 — 요청 경로에서 부르지 않는다.
+    받기에 실패하면 캐시를 건드리지 않는다. Returns: 저장한 날짜 수(실패 0)."""
+    from backend.services.db_cache import db_get_stale, db_set
+    today = date.today()
+    closes = _fetch_closes("SPY", today - timedelta(days=SPY_FETCH_DAYS), today)
+    if not closes:
+        logger.warning("[prediction_tracker] SPY 종가 조회 실패 — 캐시 유지")
+        return 0
+    merged = {**(db_get_stale(SPY_CACHE_KEY) or {}), **{d.isoformat(): c for d, c in closes}}
+    if not db_set(SPY_CACHE_KEY, merged):
+        logger.warning("[prediction_tracker] SPY 종가 저장 실패 — 캐시 유지")
+        return 0
+    return len(merged)
+
+
+def _spy_base(closes: list[tuple[date, float]], row: dict) -> float | None:
+    """진입 기준 SPY 종가 = 추천을 저장한 시각(created_at) 전에 마감된 마지막 거래일 종가. 없으면 None.
+    종목 진입가(entry_price)는 저장 순간의 Yahoo 일봉 마지막 값 — 장 마감 전이면 전 거래일 종가(장중이면 그 시각 가격),
+    마감 뒤면 그날 종가 — 라서 SPY 도 그 시각에 확정돼 있던 종가로 맞춘다.
+    snapshot_date 는 서버(UTC) date.today() 라 미국장 마감 전 저장분에 당일 종가를 쓰면 하루 늦는다.
+    created_at 이 없으면 snapshot_date 0시(UTC) 전, 즉 전날 이전 마지막 거래일 종가로 근사한다."""
+    ca = row.get("created_at")
+    cutoff = (datetime.fromisoformat(ca.replace("Z", "+00:00")) if ca
+              else datetime.combine(date.fromisoformat(row["snapshot_date"]), time.min, timezone.utc))
+    best = None
+    for d, c in closes:   # 오름차순
+        if datetime.combine(d, SPY_CLOSE_UTC, timezone.utc) > cutoff:
+            break
+        best = c
+    return best
+
+
+def attach_spy(rows: list[dict], spy: dict | None) -> list[dict]:
+    """채점된 행마다 spy_ret_{h}(%)·hit_vs_spy_{h} 를 붙인다(rows 를 그대로 고쳐 돌려준다).
+    spy_ret = (만기일 당일 또는 이후 첫 거래일 SPY 종가) / (저장 시각 전에 마감된 마지막 SPY 종가, _spy_base) - 1, ret_{h} 와 같은 % 단위.
+    만기일은 종목 채점과 같이 snapshot_date + N일.
+    hit_vs_spy: 매수 ret > spy_ret, 매도 ret < spy_ret. 관심(watch)·미채점·SPY 값 없음은 둘 다 None.
+    ponytail: 요청마다 전 행 계산(행 수백 × SPY 수백 일). 수천 행이 넘으면 채점 때 spy_ret 컬럼으로 저장한다."""
+    closes = sorted((date.fromisoformat(k), float(v)) for k, v in (spy or {}).items())
+    for r in rows:
+        snap = date.fromisoformat(r["snapshot_date"])
+        base = _spy_base(closes, r) if r.get("pick_type") in ("buy", "sell") else None
+        for h, days in HORIZON_DAYS.items():
+            spy_ret = hit_vs = None
+            ret = r.get(f"ret_{h}")
+            if base and ret is not None:
+                px = _close_on_or_after(closes, snap + timedelta(days=days))
+                if px is not None:
+                    spy_ret = round((px / base - 1) * 100, 2)
+                    hit_vs = float(ret) > spy_ret if r["pick_type"] == "buy" else float(ret) < spy_ret
+            r[f"spy_ret_{h}"], r[f"hit_vs_spy_{h}"] = spy_ret, hit_vs
+    return rows
+
+
+def _pct(n: int, d: int) -> float | None:
+    return round(n / d * 100, 1) if d else None
+
+
+def _avg(xs: list[float]) -> float | None:
+    return round(sum(xs) / len(xs), 2) if xs else None
+
+
+def _split_case(r: dict | None, h: str) -> dict | None:
+    if not r:
+        return None
+    return {"id": r.get("id"), "ticker": r["ticker"], "pick_type": r["pick_type"], "snapshot_date": r["snapshot_date"],
+            "horizon": h, "ret": float(r[f"ret_{h}"]), "spy_ret": r[f"spy_ret_{h}"],
+            "hit": r[f"hit_{h}"], "hit_vs_spy": r[f"hit_vs_spy_{h}"]}
+
+
+def horizon_stats(rows: list[dict]) -> dict:
+    """attach_spy 를 거친 행 → 기간별 집계 + 두 기준이 갈린 최근 사례.
+    hit_rate·avg_ret 은 채점된 전 행(관심 포함), hit_vs_spy_rate·avg_spy_ret 은 S&P 비교가 된 매수·매도 행만 분모로 쓴다.
+    split_case: 두 기준(hit, hit_vs_spy)이 다른 가장 최근 행, split_case_opposite: 그와 반대 방향으로 갈린 가장 최근 행."""
+    recent = sorted(rows, key=lambda r: (r["snapshot_date"], r.get("id") or 0), reverse=True)
+    out = {}
+    for h in HORIZON_DAYS:
+        hit, vs = f"hit_{h}", f"hit_vs_spy_{h}"
+        graded = [r for r in rows if r.get(hit) is not None]
+        compared = [r for r in graded if r.get(vs) is not None]
+        split = [r for r in recent if r.get(hit) is not None and r.get(vs) is not None and r[hit] != r[vs]]
+        first = split[0] if split else None
+        opposite = next((r for r in split if r[hit] != first[hit]), None) if first else None
+        out[h] = {
+            "graded":          len(graded),
+            "hit_rate":        _pct(sum(1 for r in graded if r[hit]), len(graded)),
+            "vs_spy_graded":   len(compared),
+            "hit_vs_spy_rate": _pct(sum(1 for r in compared if r[vs]), len(compared)),
+            "avg_ret":         _avg([float(r[f"ret_{h}"]) for r in graded if r.get(f"ret_{h}") is not None]),
+            "avg_spy_ret":     _avg([r[f"spy_ret_{h}"] for r in compared]),
+            "split_case":          _split_case(first, h),
+            "split_case_opposite": _split_case(opposite, h),
+        }
+    return out
+
+
+# ─────────────────────────────────────────────────────────────
 # 3. 실패 분석 — Gemini 호출, 빗나간 케이스만
 # ─────────────────────────────────────────────────────────────
 
@@ -336,21 +447,25 @@ def analyze_failures(limit_per_horizon: int = 10) -> dict:
 # 4. 활성 회피 규칙 조회 — today_picks가 호출
 # ─────────────────────────────────────────────────────────────
 
-def get_active_failure_patterns(top_n: int = ACTIVE_LESSON_TOP_N) -> list[dict]:
-    """최근 N일 내 빈도·severity 가중 합산 Top N 카테고리 + 대표 회피 규칙.
+def get_active_failure_patterns(top_n: int = ACTIVE_LESSON_TOP_N,
+                                lookback_days: int | None = ACTIVE_LESSON_LOOKBACK_DAYS) -> list[dict]:
+    """최근 N일 내 빈도·severity 가중 합산 Top N 카테고리 + 대표 회피 규칙(그 카테고리의 가장 최근 규칙).
+    lookback_days=None 이면 전체 기간 — 회고 화면의 '지금까지 자주 나온 규칙'용(프롬프트 주입은 기본값만 쓴다).
     반환: [{"category": "과열매수", "count": 5, "avoid_rule": "...", "avg_severity": 3.4}, ...]"""
     sb = _get_client()
     if not sb:
         return []
 
-    cutoff = (date.today() - timedelta(days=ACTIVE_LESSON_LOOKBACK_DAYS)).isoformat()
-    try:
-        r = sb.table("failure_analyses") \
+    def build():
+        q = sb.table("failure_analyses") \
             .select("failure_category,avoid_rule,severity") \
-            .eq("active", True) \
-            .gte("analyzed_at", cutoff) \
-            .execute()
-        rows = r.data or []
+            .eq("active", True)
+        if lookback_days is not None:
+            q = q.gte("analyzed_at", (date.today() - timedelta(days=lookback_days)).isoformat())
+        return q.order("analyzed_at").order("id")   # 오래된 순 → 아래 집계에서 마지막 규칙이 최신
+
+    try:
+        rows = select_all(build)   # 끝까지 읽기 — 응답 상한에 잘리면 최신 행이 빠진다
     except Exception as e:
         logger.error(f"[prediction_tracker] 활성 규칙 조회 실패: {e}")
         return []

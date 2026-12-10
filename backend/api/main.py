@@ -5,6 +5,7 @@ import os
 import threading
 import time
 from contextlib import asynccontextmanager
+from typing import Literal
 from concurrent.futures import ThreadPoolExecutor
 from fastapi import Depends, FastAPI, HTTPException, Header, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -698,9 +699,14 @@ async def today_picks():
 
 # ── AI 추천 회고 — 자기학습 루프 가시화 ────────────────────────────────────────
 from datetime import datetime as _dt, timedelta as _td, date as _date
-from backend.services.db_cache import _get_client as _sb_review
+from backend.services.db_cache import _get_client as _sb_review, select_all
+
+_REVIEW_ERR = "회고 데이터를 불러오지 못했습니다"   # 오류 응답은 이 문구만 — 예외 원문은 로그에만
+
 
 def _summary_sync() -> dict:
+    # 지연 import — prediction_tracker 가 gemini 클라이언트를 import 시점에 만든다(키 없는 환경에서 앱 기동 보호)
+    from backend.services.prediction_tracker import SPY_CACHE_KEY, attach_spy, horizon_stats
     sb = _sb_review()
     if not sb:
         return {"error": "supabase 미연결"}
@@ -709,11 +715,13 @@ def _summary_sync() -> dict:
         "hit_1d": None, "hit_7d": None, "hit_30d": None,
         "avg_ret_7d": None, "active_lessons": 0,
         "this_week_hit": None, "last_week_hit": None,
+        "horizons": None, "spy_as_of": None,
     }
     try:
-        all_rows = sb.table("prediction_snapshots").select(
-            "hit_1d,hit_7d,hit_30d,ret_7d,snapshot_date"
-        ).execute().data or []
+        # 전 행 — Supabase 응답 상한(1,000행)에 잘리지 않게 페이지로 끝까지
+        all_rows = select_all(lambda: sb.table("prediction_snapshots").select(
+            "id,ticker,pick_type,snapshot_date,created_at,hit_1d,hit_7d,hit_30d,ret_1d,ret_7d,ret_30d"
+        ).order("id"))
         out["total_predictions"] = len(all_rows)
 
         def rate(rows, col):
@@ -741,9 +749,14 @@ def _summary_sync() -> dict:
 
         lr = sb.table("failure_analyses").select("id", count="exact").eq("active", True).execute()
         out["active_lessons"] = lr.count or 0
+
+        # 기간별 — 오르면 적중 + S&P 500 대비 (SPY 캐시는 스케줄러가 채운다, 없으면 S&P 쪽만 null)
+        spy = db_get_stale(SPY_CACHE_KEY)
+        out["spy_as_of"] = max(spy) if isinstance(spy, dict) and spy else None
+        out["horizons"] = horizon_stats(attach_spy(all_rows, spy if isinstance(spy, dict) else None))
     except Exception as e:
         print(f"[review] summary 실패: {e}")
-        out["error"] = "회고 데이터를 불러오지 못했습니다"
+        out["error"] = _REVIEW_ERR
     return out
 
 
@@ -753,27 +766,44 @@ async def review_summary():
     return await _run(_summary_sync)
 
 
-def _snapshots_sync(limit: int) -> list:
+def _snapshots_sync(limit: int, horizon: str | None = None) -> dict:
+    from backend.services.prediction_tracker import SPY_CACHE_KEY, attach_spy
     sb = _sb_review()
     if not sb:
-        return []
+        return {"items": [], "count": 0, "error": _REVIEW_ERR}
     try:
-        r = sb.table("prediction_snapshots") \
-            .select("*") \
-            .order("snapshot_date", desc=True) \
+        q = sb.table("prediction_snapshots").select("*")
+        if horizon:   # 그 기간에 채점된 행만 — 최신 N행을 받아 거르면 긴 기간은 비어 보인다
+            q = q.not_.is_(f"hit_{horizon}", "null")
+        rows = q.order("snapshot_date", desc=True) \
             .order("id", desc=True) \
             .limit(limit) \
-            .execute()
-        return r.data or []
-    except Exception:
-        return []
+            .execute().data or []
+        ids = [r["id"] for r in rows]
+        fails = []
+        if ids:
+            fails = sb.table("failure_analyses") \
+                .select("snapshot_id,horizon,failure_category,root_cause,avoid_rule,severity,analyzed_at") \
+                .in_("snapshot_id", ids) \
+                .eq("active", True) \
+                .execute().data or []
+    except Exception as e:
+        print(f"[review] snapshots 실패: {e}")
+        return {"items": [], "count": 0, "error": _REVIEW_ERR}
+    by_snap: dict = {}
+    for f in fails:
+        by_snap.setdefault(f.pop("snapshot_id"), []).append(f)
+    spy = db_get_stale(SPY_CACHE_KEY)
+    attach_spy(rows, spy if isinstance(spy, dict) else None)
+    for r in rows:
+        r["failures"] = by_snap.get(r["id"], [])
+    return {"items": rows, "count": len(rows)}
 
 
 @app.get("/review/snapshots")
-async def review_snapshots(limit: int = 60):
-    """최근 추천 이력 (검증 결과 포함)"""
-    rows = await _run(_snapshots_sync, max(1, min(200, limit)))
-    return {"items": rows, "count": len(rows)}
+async def review_snapshots(limit: int = 60, horizon: Literal["1d", "7d", "30d"] | None = None):
+    """최근 추천 이력 (검증 결과 + S&P 500 대비 + 실패 분석 포함). horizon 을 주면 그 기간에 채점된 행만."""
+    return await _run(_snapshots_sync, max(1, min(200, limit)), horizon)
 
 
 def _failures_sync(limit: int) -> list:
@@ -802,9 +832,15 @@ async def review_failures(limit: int = 15):
 
 
 def _lessons_sync() -> dict:
-    from backend.services.prediction_tracker import get_active_failure_patterns
+    from backend.services.prediction_tracker import get_active_failure_patterns, PATTERN_MATCHERS
     sb = _sb_review()
     top = get_active_failure_patterns(top_n=3)
+    # 규칙 카드 — 지금 프롬프트에 들어가는 규칙(injected), 비었으면 전체 기간 자주 나온 규칙(참고용, 주입·페널티 없음)
+    injected = bool(top)
+    rules = [
+        {**p, "injected": injected, "penalized": injected and p["category"] in PATTERN_MATCHERS}
+        for p in (top or get_active_failure_patterns(top_n=3, lookback_days=None))
+    ]
     all_active = []
     if sb:
         try:
@@ -817,7 +853,7 @@ def _lessons_sync() -> dict:
             all_active = r.data or []
         except Exception:
             pass
-    return {"top": top, "all": all_active}
+    return {"top": top, "all": all_active, "rules": rules}
 
 
 @app.get("/review/lessons")
@@ -826,10 +862,11 @@ async def review_lessons():
     return await _run(_lessons_sync)
 
 
-def _weekly_trend_sync() -> list:
+def _weekly_trend_sync() -> list | None:
+    """주별 적중률(오래된 → 최신). 조회 실패면 None."""
     sb = _sb_review()
     if not sb:
-        return []
+        return None
     try:
         # 뷰 활용 — 마이그레이션에서 v_weekly_hit_rate 생성됨
         r = sb.from_("v_weekly_hit_rate").select("*").limit(26).execute()
@@ -844,16 +881,21 @@ def _weekly_trend_sync() -> list:
                 "hit_rate_30d": round(row["win_30d"] / row["total_30d"] * 100, 1) if row["total_30d"] else None,
                 "avg_ret_7d":   row.get("avg_ret_7d"),
                 "total_1d":     row["total_1d"],
+                "total_7d":     row["total_7d"],
+                "total_30d":    row["total_30d"],
             })
         return list(reversed(out))  # 오래된 → 최신
-    except Exception:
-        return []
+    except Exception as e:
+        print(f"[review] weekly-trend 실패: {e}")
+        return None
 
 
 @app.get("/review/weekly-trend")
 async def review_weekly_trend():
-    """주간 적중률 추이 — 라인차트용"""
+    """주간 적중률 추이 — 라인차트용 (week_start = 추천한 주의 월요일)"""
     rows = await _run(_weekly_trend_sync)
+    if rows is None:
+        return {"items": [], "count": 0, "error": _REVIEW_ERR}
     return {"items": rows, "count": len(rows)}
 
 
