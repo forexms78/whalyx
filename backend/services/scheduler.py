@@ -6,7 +6,7 @@
 
 Gemini 호출 원칙:
   - 엔드포인트에서는 절대 Gemini 호출 없음
-  - warm_all_caches()에서도 Gemini 호출 없음
+  - warm_all_caches()는 DB가 비었거나 6시간 넘게 묵은 Gemini 잡만 기동 때 1회 돌린다
   - 오직 스케줄러 잡에서만 호출 (주기적, 4초 간격 자동 적용)
 
 잡 주기:

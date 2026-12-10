@@ -410,7 +410,7 @@ async def market_driver():
 
 @app.get("/news-ai")
 async def news_ai():
-    """전 자산군 뉴스 AI 분석 (DB-Only — 스케줄러 1시간 주기 Gemini 분석)"""
+    """전 자산군 뉴스 AI 분석 (DB-Only — 스케줄러 3시간 주기 Gemini 분석)"""
     cached = await _run(db_get_stale, "news_ai")
     if cached:
         return cached
@@ -430,7 +430,7 @@ async def news_ai():
 
 @app.get("/etf-signals")
 async def etf_signals():
-    """ETF + 미장 + 국장 매수/매도 시그널 (DB-Only — 스케줄러 30분 주기 Gemini 배치 분석)"""
+    """ETF + 미장 + 국장 매수/매도 시그널 (DB-Only — 스케줄러 3시간 주기 Gemini 배치 분석)"""
     cached = await _run(db_get_stale, "etf_signals")
     if cached:
         return cached
@@ -488,7 +488,7 @@ async def etf_launch_detail(market: str, ticker: str):
 
 @app.post("/admin/refresh-etf-signals", dependencies=[Depends(_require_admin_token)])
 async def admin_refresh_etf_signals():
-    """수동 ETF 시그널 강제 갱신 — 30분 주기 잡 사이에 즉시 캐시 재빌드. X-Admin-Token 필수."""
+    """수동 ETF 시그널 강제 갱신 — 3시간 주기 잡 사이에 즉시 캐시 재빌드. X-Admin-Token 필수."""
     from backend.services.scheduler import refresh_etf_signals
     await refresh_etf_signals()
 
@@ -683,7 +683,7 @@ async def today_movers():
 
 @app.get("/today-picks")
 async def today_picks():
-    """오늘의 투자포인트 — 전 자산군 뉴스 AI 분석 (news_ai 데이터 재활용, 1시간 주기)"""
+    """오늘의 투자포인트 — 전 자산군 뉴스 AI 분석 (news_ai 데이터 재활용, 3시간 주기)"""
     cached = await _run(db_get_stale, "news_ai")
     if cached:
         return cached

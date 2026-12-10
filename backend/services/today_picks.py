@@ -5,7 +5,7 @@
     → FinBERT(HF Inference API) 감성 분석
     → 종합 스코어 계산
     → 상위 3 매수 / 하위 3 매도 / 거래량 이상치 3 관심
-    → Gemini 2.5 Flash 추천 이유 1~2문장 (한국어)
+    → Gemini(GEMINI_MODEL) 추천 이유 1~2문장 (한국어)
     → 6시간 캐시
 """
 

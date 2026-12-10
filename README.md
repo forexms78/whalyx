@@ -1,5 +1,6 @@
 # Whalyx
 
+[![CI](https://github.com/forexms78/whalyx/actions/workflows/ci.yml/badge.svg)](https://github.com/forexms78/whalyx/actions/workflows/ci.yml)
 [![Python](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![Next.js](https://img.shields.io/badge/Next.js-16-black?logo=next.js)](https://nextjs.org/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.115-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
@@ -7,209 +8,225 @@
 [![Render](https://img.shields.io/badge/Deploy-Render-46E3B7?logo=render&logoColor=white)](https://render.com/)
 [![Vercel](https://img.shields.io/badge/Deploy-Vercel-000?logo=vercel)](https://vercel.com/)
 
-[whalyx.vercel.app](https://whalyx.vercel.app) · [API Docs](https://whalyx.onrender.com/docs)
+[whalyx.vercel.app/dashboard](https://whalyx.vercel.app/dashboard) · [API 문서](https://whalyx.onrender.com/docs)
 
 ---
 
-**AI 주식 투자 파트너 — 시장이 흔들리는 순간, 무엇을 사고 팔지 AI가 함께 읽는다.**
+**AI가 낸 주식 추천을 모두 기록하고, 1·7·30일 뒤 실제 가격으로 채점해 다음 추천에 반영하는 투자 대시보드.**
 
-뉴스 하나가 시장을 바꾼다. 이란-미국 협상, Fed 발언, 반도체 규제 — 이런 변수들이 터지는 순간, 어떤 자산이 오르고 어떤 자산이 내려갈지 빠르게 판단해야 한다. 그런데 뉴스, 주식, 코인, 부동산, 자금흐름을 한곳에서 볼 수 있는 곳은 없었다.
-
-AI가 오늘의 핵심 뉴스를 골라주고, 그에 따른 자산 변화와 매수·매도 타이밍을 한 화면에서 볼 수 있다면 투자 판단이 달라질 수 있다고 생각했다. 그래서 만들었다. 지금은 ETF·주식 매매 시그널을 중심으로, 외국인 매매·한미 금리·내 포트폴리오까지 한 화면에서 본다.
+- **평가** — 추천을 저장하고 매일 채점한다. '오르면 적중'과 'S&P 500보다 나으면 적중' 두 기준으로 본다. 2026-12-10 기준 7일 적중률은 52.8%, S&P 500보다 나은 비율은 33.3%(매수·매도 24건)다.
+- **학습** — 빗나간 추천만 Gemini로 원인을 분석한다. 자주 나온 회피 규칙을 다음 추천 프롬프트에 넣고, 같은 실패 유형에 해당하는 종목은 점수를 깎는다.
+- **비용** — Gemini 무료 등급(하루 500회) 안에서 돈다. 평상시 하루 약 110회(스케줄 기준 추정)를 쓰고, 450회에서 코드가 호출을 멈춘다.
+- **구조** — 사용자 요청은 DB만 읽는다. 외부 API와 Gemini는 백그라운드 스케줄러만 부른다.
+- **시험** — pytest 70개와 프론트 빌드를 GitHub Actions에서 push·PR마다 돌린다.
 
 ---
 
-## 어떤 정보를 보여주는가
+## 왜 만들었나
 
-대시보드를 열면 가장 먼저 보이는 것은 ETF 포트폴리오 평균 수익률과 마켓 드라이버다. Gemini 3.1 Flash Lite가 글로벌 뉴스 20개 중 오늘 시장을 가장 크게 움직이는 3개를 골라 bullish / bearish / mixed로 판단한다.
+뉴스 하나가 시장을 바꾼다. Fed 발언이나 반도체 규제가 나오면 무엇을 사고팔지 빨리 판단해야 한다. 뉴스·주가·금리·외국인 매매를 한 화면에서 보고, AI가 그날의 매수·매도 후보를 골라 주는 대시보드를 만들었다.
 
-그 아래에 **미장 ETF / 국장 ETF**가 AUM(운용자산) 순위로 정렬된다. 각 ETF 카드에는 7일·1개월·6개월·1년 등락률이 한눈에 표시되고, RSI·52주 위치·추세 판정·Gemini AI 종합 시그널(STRONG_BUY ~ STRONG_SELL)이 붙는다.
+만들다 보니 더 큰 문제가 보였다. AI에게 매수·매도를 묻는 서비스는 많지만, 그 답이 맞았는지 알려 주는 곳은 드물다. 그럴듯한 근거 문장은 맞았는지와 상관없이 나온다. 그래서 Whalyx는 AI가 낸 추천을 전부 저장하고, 시간이 지난 뒤 실제 가격으로 채점한다. 채점 결과는 대시보드의 'AI 회고' 탭에 그대로 보여 준다.
 
-ETF를 클릭하면 편입 종목이 펼쳐진다. 바 차트로 어떤 종목이 몇 % 들어있는지, 도넛 차트로 섹터 비중이 어떻게 구성되어 있는지 확인할 수 있다. 아래 테이블에서는 각 편입 종목의 현재가와 1일·7일·1개월·6개월 등락률을 볼 수 있고, 종목을 클릭하면 상세 모달로 넘어간다.
+![Whalyx 시스템 구조](docs/architecture.png)
+
+브라우저는 Vercel에서 화면을 받고, Render의 FastAPI에서 JSON을 받는다. FastAPI는 Supabase만 읽는다. 외부 데이터 수집과 Gemini 호출은 같은 프로세스 안의 APScheduler 잡이 맡고, 결과를 Supabase에 저장한다.
+
+---
+
+## AI 추천을 채점한다
 
 ```mermaid
 flowchart LR
-    A["Google News RSS\n글로벌 20개"] --> B["Gemini 3.1 Flash Lite\n핵심 뉴스 3선"]
-    B --> C["마켓 드라이버\nbullish / bearish / mixed"]
-
-    D["KIS · Finnhub · Yahoo\n1년 일봉 + AUM"] --> E["기술적 지표\nRSI / MA / 52주 / 추세"]
-    E --> F["Gemini 배치 판정\n전 종목 일괄"]
-    F --> G["ETF 시그널 카드\n시총 순위 + 등락률"]
-
-    G -->|"클릭"| H["ETF 홀딩스 모달\n편입 종목 비중 차트\n+ 종목별 등락률"]
+    A["오늘의 추천 (6시간마다)\n매수 3 · 매도 3 · 관심 3"] --> B[("prediction_snapshots\n진입가 · 당시 지표 · AI 근거")]
+    B --> C["매일 채점\n1 · 7 · 30일 만기 종가"]
+    C -->|적중| D["적중률 집계\n오르면 적중 / S&P 500 대비"]
+    C -->|빗나감| E["Gemini 원인 분석\n기간별 하루 최대 10건"]
+    E --> F[("failure_analyses\n원인 · 실패 유형 · 회피 규칙")]
+    F -->|"최근 30일 상위 3개"| G["다음 추천에 반영\n프롬프트 주입 + 점수 x0.7"]
+    G --> A
 ```
 
-마켓 탭에서는 Warren Buffett, Cathie Wood, Michael Burry 등 8인의 슈퍼 투자자 포트폴리오를 추적한다. 외국인 매매 탭에서는 KOSPI·KOSDAQ 외국인 순매수·순매도 TOP 종목을, 금리 탭에서는 한국·미국 금리를 한 화면에서 확인할 수 있다.
+추천 후보는 S&P 500 대표 50종목이다. 30일 수익률·거래량과 뉴스 감성(FinBERT)으로 점수를 매겨 상위 3개를 매수, 하위 3개를 매도, 거래량이 튄 3개를 관심으로 고른다. Gemini는 9종목의 추천 이유를 한 번의 호출로 쓴다. 추천을 저장할 때 진입가, 당시 지표, AI가 쓴 근거를 같이 남긴다.
 
-| 투자자 | 소속 | 스타일 |
-|--------|------|--------|
-| Warren Buffett | Berkshire Hathaway | 가치투자 |
-| Cathie Wood | ARK Invest | 혁신성장 |
-| Michael Burry | Scion Asset Mgmt | 역발상 |
-| Ray Dalio | Bridgewater Associates | 매크로·분산 |
-| Stanley Druckenmiller | Duquesne Family Office | 기술주·매크로 |
-| Bill Ackman | Pershing Square | 행동주의 |
-| George Soros | Soros Fund Mgmt | 글로벌 매크로 |
-| David Tepper | Appaloosa Management | 이벤트 드리븐 |
+채점은 매일 KST 07시에 한 번 돈다. 만기일 당일 종가, 휴장이면 그 뒤 첫 거래일 종가로 계산한다. 서버가 잠들어 채점을 놓친 날의 추천도 다음 회차에 만기 종가로 따라잡는다. 판정 기준은 두 가지다.
+
+| 기준 | 매수 | 매도 | 관심 |
+|------|------|------|------|
+| 오르면 적중 | 수익률 > 0 | 수익률 < 0 | 1% 이상 움직임 |
+| S&P 500 대비 | SPY보다 높음 | SPY보다 낮음 | 제외 |
+
+두 번째 기준을 둔 이유가 있다. 시장 전체가 오르는 주에는 아무 종목이나 사도 '오르면 적중'이 된다. 같은 기간 SPY 수익률과 비교해야 추천이 지수를 사는 것보다 나았는지 알 수 있다. SPY 기준가는 추천을 저장한 시각 전에 마감된 마지막 종가로 맞춘다.
+
+빗나간 추천만 Gemini에 보낸다. Gemini는 원인, 실패 유형, 회피 규칙을 JSON으로 돌려준다. 맞은 추천까지 분석하면 호출이 두 배가 되고, 배울 것은 대부분 틀린 쪽에 있다. 최근 30일 동안 자주 나온 규칙 3개를 다음 추천 프롬프트 앞에 넣는다. 미리 정한 5개 유형(과열 매수·역추세 진입·감성 무시·급락 추격 매도·변동성 무시)에 걸리는 종목은 유형 하나마다 점수를 0.7배로 깎는다. 프롬프트만 믿지 않고 점수에도 직접 반영하려는 것이다.
+
+### 지금 성적 — 2026-12-10 기준
+
+운영 서버 `/review/summary` 값이다.
+
+| 기간 | 채점 건수 | 오르면 적중 | S&P 500보다 나음 (매수·매도) |
+|------|----------|------------|------------------------------|
+| 1일 | 27 | 59.3% | 61.1% (18건) |
+| 7일 | 36 | 52.8% | 33.3% (24건) |
+| 30일 | 27 | 51.9% | 27.8% (18건) |
+
+7일과 30일 기준으로 S&P 500을 이긴 비율이 절반에 못 미친다. 오르면 적중 기준으로는 반을 조금 넘지만, 지수와 비교하면 아직 지수를 사는 편이 나았다. 표본도 작다(7일 채점 36건). 회피 규칙이 성적을 올리는지는 아직 말할 수 없다. 이 숫자를 숨기지 않고 대시보드에 그대로 보여 주는 것이 이 기능의 목적이다.
 
 ---
 
-## ETF 시그널은 어떻게 만들어지나
+## Gemini 무료 등급 안에서 돌린다
 
-ETF·주식 매수/매도 타이밍은 기술적 지표 + AI 종합 판정으로 결정된다. 스케줄러가 30분마다 미장·국장 ETF와 미국·한국 주식 수십 종의 1년 일봉 데이터를 수집한다. 한국 종목은 KIS 한국투자증권 Open API로 거래소에 직결하고, 미국 종목은 Finnhub와 Yahoo Finance에서 받는다.
+Gemini 3.1 Flash Lite 무료 등급은 하루 500회까지다. 이전 구조는 하루 약 850회를 불렀다(두 값 모두 스케줄로 센 추정치, 운영 카운터는 메모리에만 있다). 아래 네 가지로 줄였다.
 
-수집된 종가 데이터로 5가지 기술적 지표를 계산한다 — RSI(14), 52주 고저 위치, 50/200일 이동평균, 골든크로스 여부, 1주~1년 수익률. 이 지표를 Gemini 3.1 Flash Lite에 전 종목 일괄로 던져 STRONG_BUY / BUY / HOLD / SELL / STRONG_SELL 판정과 한 줄 근거를 받는다.
+```mermaid
+xychart-beta
+    title "Gemini 하루 호출 수"
+    x-axis ["이전 구조", "지금", "코드 상한", "무료 한도"]
+    y-axis "회" 0 --> 900
+    bar [850, 110, 450, 500]
+```
+
+- **묶음 호출** — 종목마다 부르지 않고 한 번에 보낸다. 투자자 8명 인사이트 1회, 핫 종목 12개 1회, 추천 9종목 이유 1회, ETF·주식 125종목 시그널 판정 1회. 묶음 응답이 깨지면 항목별로 직전 값을 쓴다.
+- **주기 조정** — 인사이트와 추천은 6시간, 시그널과 뉴스 분석은 3시간, 마켓 드라이버는 4시간마다 돈다. ETF 신규상장 해설은 한 번 만들면 7일 동안 다시 부르지 않는다.
+- **하루 상한 450회** — 무료 한도가 리셋되는 태평양 시간 자정 기준으로 센다. 재시도도 호출 한 번으로 센다. 상한에 닿으면 호출하지 않고 예외를 던진다. `GEMINI_DAILY_LIMIT`로 바꿀 수 있다.
+- **실패하면 직전 값 유지** — 호출이 실패하거나 상한에 걸리면 빈 결과를 저장하지 않는다. 화면에는 마지막으로 성공한 값이 남는다.
+
+호출 사이에는 4초 간격을 두고, 429가 나면 에러 메시지의 `retry in Xs`만큼 기다렸다가 최대 3번까지 시도한다.
+
+---
+
+## 요청 경로에는 AI가 없다
+
+처음에는 사용자가 페이지를 열 때 Gemini를 직접 불렀다. 마켓 드라이버가 33초, 오늘의 투자포인트는 7분이 넘게 걸려 Render의 60초 타임아웃에 끊겼다. 요청이 곧 AI 호출인 구조가 원인이었다.
+
+그래서 역할을 나눴다. APScheduler 잡이 외부 API와 Gemini를 부르고 결과를 Supabase에 저장한다. 엔드포인트는 Supabase에 저장된 값을 읽기만 한다. 값이 오래됐더라도 비어 있는 화면보다 낫다고 보고 그대로 돌려준다. 서버가 켜질 때는 DB가 비었거나 너무 오래된 잡만 한 번 돌린다. 캐시가 빈 종목·투자자 상세와 ETF 편입 종목만 Gemini 없이 시세를 직접 받아 저장한다.
+
+| 주기 | 잡 | Gemini |
+|------|----|--------|
+| 10분 | 투자자 포트폴리오 · 핫 종목 · 추천 집계 · 코인 | 없음 |
+| 30분 | 한·미 금리 · 원자재 · 채권 · 자금 흐름 | 없음 |
+| 1시간 | 한국 금리 · 부동산 | 없음 |
+| 3시간 | ETF·주식 시그널 · 뉴스 분석 | 묶음 1회씩 |
+| 4시간 | 마켓 드라이버 | 1회 |
+| 6시간 | 투자자·핫 종목 인사이트 · 오늘의 추천 · 데일리 시그널 · ETF 신규상장 | 묶음 1회씩 |
+| 매일 | 추천 채점·실패 분석(KST 07:00) · 13F 수집(06:00) · 외국인 매매(16:30, 17:30) · ETF 시그널 채점(18:30) | 실패 분석만 |
+
+Render 무료 플랜은 15분 동안 요청이 없으면 잠든다. GitHub Actions가 10분마다 서버를 깨운다. 그래도 정각 잡을 놓친 날은 서버가 깰 때 다시 판단한다. 외국인 매매는 당일분이 없으면 바로 수집하고, 채점은 밀린 추천을 만기 종가로 채점한다.
+
+---
+
+## 보안
+
+- **My Lab(개인 포트폴리오)** — `POST /mylab/auth`로 비밀번호를 보내면 12시간짜리 출입증(`만료시각.HMAC 서명`)을 받는다. 서명 키는 비밀번호에서 만들기 때문에 비밀번호를 바꾸면 기존 출입증이 모두 무효가 된다. 서버에 비밀번호가 설정되지 않았으면 전부 거부한다.
+- **대입 제한** — 10분 안에 IP별 5회, 전체 합산 30회 실패하면 429로 막는다. `X-Forwarded-For`는 지어낼 수 있어서 전체 합산 상한을 실제 방어선으로 둔다.
+- **관리 주소** — `/admin/*`(캐시 즉시 갱신)과 `/debug/*`(진단)는 `X-Admin-Token`이 맞아야 열린다. 서버의 `ADMIN_TOKEN`이 비어 있으면 거부한다.
+- **요청으로 비용을 만들 수 없게** — ETF 신규상장 상세는 캐시에 없으면 404를 준다. 외부 요청이 Gemini 호출을 일으키지 못한다. 회고 API 오류 응답은 고정 문구만 내보내고 예외 원문은 로그에만 남긴다.
+
+---
+
+## 시험과 CI
+
+`backend/tests`의 pytest 70개는 외부 서비스를 부르지 않는다. 다루는 것은 이렇다.
+
+- 채점: 만기일 이후 첫 거래일 종가, 밀린 추천 따라잡기, 아직 종가가 없으면 미루기
+- S&P 500 대비: 저장 시각 기준 SPY 기준가, 매수·매도 판정, 관심 제외
+- Gemini 예산: 하루 상한과 다음 날 리셋, 묶음 응답 실패 시 직전 값 유지
+- 보안: My Lab 출입증 만료·위조·비밀번호 변경, 대입 제한, 관리 주소 토큰
+
+GitHub Actions(`.github/workflows/ci.yml`)가 main push와 PR마다 백엔드 pytest(Python 3.11)와 프론트 `npm ci && npm run build`(Node 20)를 돌린다.
+
+```bash
+python -m pytest backend/tests -q
+cd frontend && npm run build
+```
+
+---
+
+## 대시보드에서 보는 것
+
+탭은 투자자 · AI 회고 · 마켓 · ETF 신규 · 외국인 매매 · My Lab이다.
+
+- **투자자** — Warren Buffett, Cathie Wood, Michael Burry 등 8인의 13F 보유 종목과 분기별 증감, 여러 명이 같이 보유한 종목
+- **AI 회고** — 위에서 설명한 기간별 적중률, 주별 추이, 지금 적용 중인 회피 규칙, 최근 채점된 추천과 빗나간 이유
+- **마켓** — ETF·미국 주식·한국 주식 125종목의 매수·매도 시그널, 코인 · 부동산 · 원자재 · 채권 · 금리
+- **ETF 신규** — 국내·미국 ETF 상장 예정과 최근 상장, 구성 종목과 AI 해설
+- **외국인 매매** — KOSPI·KOSDAQ 외국인 순매수·순매도 상위 종목
+- **My Lab** — 비밀번호로 여는 개인 포트폴리오 평가
+
+### ETF·주식 시그널
 
 ```mermaid
 flowchart LR
-    A["KIS · Finnhub · Yahoo\n수십 종 1년 일봉"] --> B["기술적 지표 계산\nRSI / MA50 / MA200\n52주 위치 / 골든크로스"]
-    B --> C["Gemini 3.1 Flash Lite\n전 종목 배치 1회 호출"]
-    C --> D["ABCE 보정\n추세 가드 + 안전성"]
-    D --> E["시그널 카드\nSTRONG_BUY ~ STRONG_SELL"]
+    A["Yahoo Finance\n125종목 1년 일봉"] --> B["기술 지표\nRSI · MA50/200 · 52주 위치 · 골든크로스"]
+    B --> C["Gemini 묶음 1회\n전 종목 판정"]
+    C --> D["추세·안전성 보정"]
+    D --> E["STRONG_BUY ~ STRONG_SELL"]
 ```
 
-AI 판정 이후 ABCE 보정이 한 단계 더 걸린다. 강세장에서 평균회귀 시그널이 너무 일찍 매도 신호를 내는 약점을 보강하기 위해, MARKUP 추세 + 안전 구간이면 매도 시그널을 한 단계 약화하고, DANGER 과열 구간이면 매수 시그널을 한 단계 강화한다.
+1년 종가로 RSI(14), 52주 고저 위치, 50·200일 이동평균, 골든크로스, 기간별 수익률을 계산한다. 이 지표를 Gemini에 한 번에 보내 종목마다 판정과 한 줄 근거를 받는다. 그 뒤 규칙으로 한 번 더 보정한다. 상승 추세이면서 안전한 구간이면 매도 신호를 한 단계 약하게, 과열 구간이면 매수 신호를 한 단계 약하게 바꾼다. ETF를 누르면 Yahoo Finance에서 받은 편입 종목 비중과 섹터 구성이 펼쳐진다(24시간 캐시).
 
-### ETF 홀딩스 — 클릭하면 안이 보인다
-
-ETF는 여러 종목을 하나로 묶은 상품이다. QQQ를 클릭하면 AAPL 8.9%, MSFT 8.1%, NVDA 7.5% 같은 편입 비중이 바 차트로 펼쳐진다. 섹터 도넛 차트로 Technology 51%, Communication 15% 같은 구성도 한눈에 확인된다.
-
-그 아래 테이블에서는 편입 종목 하나하나의 현재가와 1일·7일·1개월·6개월 등락률을 볼 수 있다. "QQQ가 올랐는데 안에서 어떤 종목이 끌어올린 거지?"를 바로 확인할 수 있다. 종목을 클릭하면 상세 모달(5기간 차트·재무·애널리스트 컨센서스)로 넘어간다.
-
-ETF 편입 종목과 섹터 비중은 Yahoo Finance topHoldings API로, 각 종목의 6개월 일봉은 chart API로 병렬 조회해 등락률을 계산한다. 24시간 DB 캐시로 반복 조회 시 즉시 응답한다.
-
-### 시그널 판정 기준
-
-| 시그널 | 조건 | 의미 |
-|--------|------|------|
-| STRONG_BUY | RSI 30 이하 + 52주 35% 이하, 또는 골든크로스 직후 | 과매도 저점, 적극 매수 구간 |
-| BUY | RSI 30~45 + MA50 위 + 상승 모멘텀 | 상승 추세 초기 진입 |
-| HOLD | RSI 45~65 + 추세 불분명 | 관망, 기존 포지션 유지 |
-| SELL | RSI 65~75 + 52주 80% 이상 고점권 | 차익실현 고려 |
-| STRONG_SELL | RSI 75 이상 + 52주 95% 이상, 또는 데드크로스 | 과매수 과열, 매도 검토 |
+| 시그널 | 판정 가이드 |
+|--------|------------|
+| STRONG_BUY | RSI 30 이하 + 52주 35% 이하, 또는 골든크로스 직후 |
+| BUY | RSI 30~45 + MA50 위 + 상승 모멘텀 |
+| HOLD | RSI 45~65 + 추세 불분명 |
+| SELL | RSI 65~75 + 52주 80% 이상 |
+| STRONG_SELL | RSI 75 이상 + 52주 95% 이상, 또는 데드크로스 직후 |
 
 ---
 
-## 만들면서 부딪힌 문제들
+## 데이터 출처
 
-**유저 요청마다 AI를 호출하는 구조의 한계.** 초기에는 유저가 페이지를 열 때 Gemini를 직접 호출했다. 마켓 드라이버 33초, 오늘의 투자포인트는 7분이 넘어 Render의 60초 타임아웃에 강제 종료됐다. 근본 원인은 구조였다 — 유저 요청이 곧 AI 호출이었다.
+한 곳이 막혀도 화면 전체가 비지 않도록 출처를 나눴다. 처음에는 미국 주가·금리·재무를 모두 Yahoo Finance 비공식 엔드포인트에서 받았다. 응답 형식이 바뀌거나 한국 IP가 막히면 화면 전체가 흔들렸다. 미국 시세·재무·애널리스트는 Finnhub, 미국 금리는 FRED로 옮기고, Yahoo는 일봉과 ETF 편입 종목처럼 대체재가 마땅찮은 곳에만 남겼다.
 
-해결책은 역할 분리였다. APScheduler로 백그라운드 스케줄러를 별도로 두고, 외부 API와 Gemini 호출은 전부 스케줄러가 담당하게 했다. 엔드포인트는 Supabase에서만 읽는다. 유저 요청이 들어오는 순간 DB 조회만 하기 때문에 응답 시간이 < 200ms로 고정된다.
+| 데이터 | 출처 |
+|--------|------|
+| 일봉 · ETF 편입 종목 · SPY 종가 | Yahoo Finance |
+| 미국 시세 · 재무 · 애널리스트 | Finnhub |
+| 미국 금리 · 국채 | FRED |
+| 한국 금리 · 국고채 · 환율 | 한국은행 ECOS |
+| 한국 재무제표 · 공시 | DART |
+| 외국인 매매 | 네이버 금융 |
+| 뉴스 헤드라인 | Google News RSS |
+| 뉴스 감성 | FinBERT (Hugging Face Inference API) |
+| 코인 | CoinGecko |
+| 투자자 보유 종목 | 13f.info |
 
-```mermaid
-flowchart TD
-    FE["Next.js 16 (Vercel)\n유저 요청"]
-    BE["FastAPI (Render)\n< 200ms 즉시 응답"]
-    DB["Supabase\napi_cache 테이블"]
-
-    subgraph Scheduler["APScheduler — 백그라운드 전담"]
-        J1["주가·시세\n10분 주기 (KIS + Finnhub + Yahoo)"]
-        J2["investor / hot 종목 AI 인사이트\n6시간 주기 (Gemini 묶음 1회)"]
-        J3["마켓 드라이버\n4시간 주기 (Gemini)"]
-        J4["ETF·주식 시그널\n3시간 주기 (지표 + Gemini 배치)"]
-        J5["외국인 매매\nKST 16:30/17:30 (네이버 + KIS)"]
-    end
-
-    FE -->|HTTPS| BE
-    BE -->|db_get_stale| DB
-    Scheduler -->|db_set| DB
-    J1 & J2 & J3 & J4 & J5 -.->|외부 API 호출| Scheduler
-```
-
-Gemini는 오직 스케줄러에서만 호출된다. 엔드포인트와 서버 재시작(warm_all_caches)에서는 Gemini를 부르지 않는다. redeploy가 잦아도 레이트 리밋이 걸리지 않는다.
-
-**Yahoo 한 곳에 의존하던 리스크.** 미국 주가·금리·펀더멘털을 전부 Yahoo Finance 비공식 엔드포인트에서 끌어오다 보니, Yahoo가 응답 포맷을 바꾸거나 한국 IP를 막으면 화면 전체가 흔들렸다. 미국 주식 시세·펀더멘털·뉴스·애널리스트 컨센서스는 Finnhub 공식 API로, Fed 금리·국채 수익률은 FRED(세인트루이스 연준) 공식 데이터로 옮겼다. Yahoo는 ETF 편입 종목 조회처럼 공식 대체재가 마땅찮은 곳에만 남겼다. 한 소스가 막혀도 화면이 통째로 비지 않는다.
-
-**속도 문제.** 주식 종목 수십 개를 순차적으로 조회하면 초당 0.5초씩 쌓여 체감 로딩이 수십 초에 달했다. Yahoo Finance는 한국 IP에서 직접 호출하면 429 에러를 반환하기도 했다. `ThreadPoolExecutor` 12개로 병렬화하고 REST 폴백을 추가하는 것으로 해결했다. 초기 로딩이 80% 단축됐다.
-
-**외부 API 레이트 리밋.** Gemini 무료 티어는 분당 10 RPM 제한이 있다. 스케줄러에서 투자자 8명·핫 종목 12개를 순차 처리할 때 각 호출 사이에 4초 간격을 두었다. 20회 호출이 80초에 걸쳐 분산되어 분당 최대 15회를 넘지 않는다. 429 발생 시에는 에러 메시지에서 `retry in Xs`를 파싱해 자동으로 대기 후 최대 3회 재시도한다.
-
-**한국 금융 데이터 부재.** 외국 서비스들은 Fed 금리와 미국 종목만 다루지, 한국은행 기준금리·국고채·한국 기업 재무제표를 실시간으로 제공하는 곳이 없었다. 금리·국고채·CD금리·원달러 환율은 한국은행 ECOS API로, 한국 기업의 ROE·부채비율·매출성장과 유상증자·전환사채 같은 긴급 공시는 DART(금융감독원 전자공시) API로 직접 연동했다.
-
----
-
-## 시스템 구조
-
-백엔드는 FastAPI, 프론트는 Next.js. Render(BE)와 Vercel(FE)에 배포된다. v1.5부터 DB-Only 아키텍처로 전환했다 — 엔드포인트는 Supabase만 읽고, 외부 API·AI 호출은 APScheduler 백그라운드 잡이 전담한다.
-
-```mermaid
-flowchart TD
-    FE["Next.js 16 (Vercel)"]
-    BE["FastAPI 0.115 (Render)\ndb_get_stale 조회만 — Gemini 없음"]
-    DB["Supabase PostgreSQL\napi_cache (캐시) · prediction_log (예측 이력)"]
-
-    subgraph Scheduler["APScheduler 백그라운드 잡"]
-        S1["investors / stocks_hot / recommendations\n10분 — KIS + Finnhub + Yahoo"]
-        S2["etf_signals + AUM\n3시간 — 지표 + Gemini 배치\n→ prediction_log 저장"]
-        S3["market_driver\n4시간 — Gemini"]
-        S4["rates\n30분 — 한국은행 ECOS + FRED"]
-        S5["foreign_flow\nKST 16:30/17:30 — 네이버 + KIS"]
-        S6["evaluate_predictions\nKST 18:30 — 전날 예측 적중 여부"]
-    end
-
-    subgraph External["외부 API"]
-        KIS["KIS 한국투자증권\n한국 종목 직결 · 외국인 매매"]
-        DART["DART 전자공시\n한국 재무제표 · 긴급공시"]
-        FH["Finnhub\n미국 주식 시세 · 펀더멘털 · 뉴스"]
-        YF["Yahoo Finance\nETF 홀딩스 + 미국 폴백"]
-        FRED["FRED (연준)\nFed 금리 · 국채 수익률"]
-        BOK["한국은행 ECOS\n기준금리 · 국고채 · 환율"]
-        GEM["Gemini 3.1 Flash Lite\ngoogle-genai 2.3"]
-        RSS["Google News RSS\nfeedparser (API 키 없음)"]
-        CG["CoinGecko v3\n코인 + sparkline"]
-    end
-
-    FE -->|HTTPS| BE
-    BE -->|< 200ms| DB
-    Scheduler -->|db_set| DB
-    S1 --> KIS & FH & YF
-    S2 --> KIS & FH & YF & GEM
-    S3 --> RSS & GEM
-    S4 --> BOK & FRED
-    S5 --> KIS
-```
-
-```
-GET  /etf-signals             # ETF·주식 STRONG_BUY/BUY/HOLD/SELL/STRONG_SELL + AUM
-GET  /etf-holdings/{ticker}   # ETF 편입 종목 비중 + 섹터 + 종목별 등락률 (24h 캐시)
-GET  /foreign-flow            # KOSPI/KOSDAQ 외국인 매매 (시장 합계 + TOP 종목)
-GET  /foreign-flow/{ticker}   # 종목별 외국인·기관·개인 30영업일 추이 (KIS)
-GET  /rates                   # 한국·미국 통합 금리 (한국은행 ECOS + FRED)
-GET  /market-driver           # 오늘 시장 핵심 뉴스 3선 (Gemini)
-GET  /investors               # 슈퍼 투자자 8인 포트폴리오 (13F)
-GET  /stocks/recommendations  # 슈퍼 투자자 복수 매수/매도 집계
-GET  /stocks/hot              # 핫 종목 TOP 12
-GET  /stocks/{ticker}         # 종목 상세 + 차트 + 펀더멘털
-GET  /money-flow              # 자산군 30일 수익률 + 금리 환경
-GET  /crypto                  # 코인 시세 + 7일 sparkline
-GET  /realestate              # 한국 부동산 지표
-GET  /commodities             # 원자재 시세
-GET  /review/summary          # AI 추천 적중률 — 기간별, S&P 500 대비 포함
-GET  /review/snapshots        # 채점된 추천 목록 (?horizon=1d|7d|30d), 빗나간 이유 포함
-GET  /mylab/portfolio         # 내 포트폴리오 실시간 평가 (POST /mylab/auth 로 받은 X-MyLab-Token)
-POST /admin/refresh-etf-signals   # ETF 시그널 캐시 즉시 갱신
-```
+한국투자증권(KIS) Open API 연동 코드는 남아 있지만 지금은 꺼 두었다(`kis_trader.py`의 `KIS_DISABLED`).
 
 ---
 
 ## 기술 스택
 
-| 영역 | 기술 | 선택 이유 |
-|------|------|-----------|
-| Backend | FastAPI 0.115 + Python 3.11 | async 지원, 자동 OpenAPI 문서 |
-| Frontend | Next.js 16 + TypeScript + Tailwind v4 | App Router, 정적 최적화 |
-| AI | Gemini 3.1 Flash Lite (google-genai 2.3) | 한국어 자연스러움, JSON mode, thinking_budget=0으로 응답 잘림 차단 |
-| 한국 주가 | KIS 한국투자증권 Open API | 거래소 직결, Yahoo 대비 ~20분 신선 (시세·외국인 매매) |
-| 한국 재무·공시 | DART 전자공시 (금융감독원) | ROE·부채비율·매출성장 공식 재무 + 유상증자·전환사채 긴급 공시 |
-| 미국 주가·펀더멘털 | Finnhub | 공식 API로 시세·펀더멘털·뉴스·애널리스트 (Yahoo 의존 감소) |
-| 미국 금리·국채 | FRED (세인트루이스 연준) | Fed Funds·국채 수익률(3M~30Y) 공식 데이터 |
-| 한국 금리·환율 | 한국은행 ECOS | 기준금리·국고채·CD금리·원달러 환율 |
-| ETF 편입 종목 | Yahoo Finance (topHoldings / chart) | 편입 비중·섹터·종목별 등락률 |
-| 코인 | CoinGecko API v3 | 무료, sparkline 지원 |
-| 뉴스 | Google News RSS + feedparser | API 키 없이 실시간 헤드라인 |
-| DB | Supabase PostgreSQL (service_role) | api_cache 단일 테이블 (JSONB) |
-| 차트 | Recharts | React 네이티브, 커스텀 가능 |
-| 배포 | Render (BE) + Vercel (FE) | 무료 티어 프로덕션 지원 |
+| 영역 | 기술 |
+|------|------|
+| Backend | FastAPI 0.115 · Python 3.11 · APScheduler |
+| Frontend | Next.js 16 · TypeScript · Tailwind v4 · Recharts |
+| AI | Gemini 3.1 Flash Lite (google-genai) · FinBERT |
+| DB | Supabase PostgreSQL — `api_cache`(JSONB 캐시), `prediction_snapshots`(추천·채점), `failure_analyses`(원인·회피 규칙), `prediction_log`(ETF 시그널 채점) |
+| 배포 | Render(백엔드) · Vercel(프론트) · GitHub Actions(CI · keep-alive) |
+
+---
+
+## 주요 API
+
+```
+GET  /review/summary          # 기간별 적중률 — 오르면 적중 + S&P 500 대비
+GET  /review/snapshots        # 채점된 추천 (?horizon=1d|7d|30d), 빗나간 이유 포함
+GET  /review/lessons          # 지금 다음 추천에 적용 중인 회피 규칙
+GET  /review/weekly-trend     # 주별 적중률
+GET  /etf-signals             # ETF·주식 STRONG_BUY ~ STRONG_SELL
+GET  /etf-holdings/{ticker}   # ETF 편입 종목 · 섹터 (24시간 캐시)
+GET  /market-driver           # 오늘 시장을 움직인 뉴스 3개
+GET  /investors               # 슈퍼 투자자 8인 포트폴리오
+GET  /foreign-flow            # KOSPI·KOSDAQ 외국인 매매
+GET  /rates                   # 한·미 금리
+POST /mylab/auth              # 비밀번호 → 12시간 출입증
+GET  /mylab/portfolio         # 개인 포트폴리오 (X-MyLab-Token)
+POST /admin/refresh-etf-signals   # 시그널 즉시 갱신 (X-Admin-Token)
+```
+
+전체 목록은 [API 문서](https://whalyx.onrender.com/docs)에 있다.
 
 ---
 
@@ -217,8 +234,9 @@ POST /admin/refresh-etf-signals   # ETF 시그널 캐시 즉시 갱신
 
 ```bash
 cp backend/.env.example backend/.env
-# GEMINI_API_KEY, FINNHUB_API_KEY, FRED_API_KEY, DART_API_KEY,
-# BOK_API_KEY, KIS_APP_KEY, KIS_APP_SECRET, SUPABASE_URL, SUPABASE_KEY 입력
+# 필수: GEMINI_API_KEY, SUPABASE_URL, SUPABASE_KEY
+# 데이터: FINNHUB_API_KEY, FRED_API_KEY, BOK_API_KEY, DART_API_KEY, HF_API_TOKEN
+# 보호 주소: ADMIN_TOKEN, MYLAB_PASSWORD (비우면 해당 주소는 거부)
 
 pip install -r backend/requirements.txt
 python -m uvicorn backend.api.main:app --reload --port 8000
@@ -235,6 +253,7 @@ NEXT_PUBLIC_API_URL=http://localhost:8000 npm run dev
 
 | 버전 | 날짜 | 내용 |
 |------|------|------|
+| v1.22.1 | 2026-12-10 | chore — 소개 글·구조도 정리, CI(시험·빌드) 추가, 안 쓰는 옛 회고 페이지 등 정리 |
 | v1.22.0 | 2026-12-10 | feat — AI 회고 탭: 대시보드에서 추천 적중률을 '오르면 적중'과 'S&P 500보다 나으면 적중' 두 기준으로 보고, 주별 추이·틀린 뒤 생긴 규칙·최근 채점된 추천(빗나간 이유)을 확인 · S&P 500 대비는 SPY 일봉으로 읽을 때 계산(표 구조 변경 없음) · 회고 집계가 1,000행을 넘어도 잘리지 않음 |
 | v1.21.0 | 2026-12-10 | feat — 무료 등급 맞춤: Gemini 3.1 Flash Lite 로 전환·하루 호출 약 850→110회(묶음 호출·주기 조정·하루 상한 450), 실패 시 직전 값 유지 · AI 추천 채점이 서버가 꺼진 날도 만기일 이후 첫 거래일 종가로 따라잡음 · My Lab 은 12시간 출입증 방식, 로그인 대입 제한 · ETF 상세·관리 주소 공개 호출 차단 |
 | v1.20.7 | 2026-12-10 | fix — My Lab 개인 포트폴리오 데이터가 비밀번호 없이 공개되던 문제 수정: /mylab/* 읽기는 X-MyLab-Password 헤더가 맞아야 열림(서버 암호 미설정 시 거부), /debug/* 는 X-Admin-Token(ADMIN_TOKEN) 필수 |
