@@ -5,13 +5,13 @@ import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip } from "recharts";
 import { useT } from "@/contexts/LanguageContext";
 
 const API = process.env.NEXT_PUBLIC_API_URL;
-const AUTH_KEY = "mylab_pw";
+const AUTH_KEY = "mylab_token";
 const LOCK_EVENT = "mylab:lock";
 
-// 모든 My Lab 읽기에 비밀번호 헤더를 싣는다. 401 이면 저장값을 지우고 게이트로 돌린다.
+// 모든 My Lab 읽기에 로그인 때 받은 출입증을 싣는다(비밀번호는 저장하지 않는다). 401(만료·무효)이면 저장값을 지우고 게이트로 돌린다.
 function mylabFetch(path: string): Promise<Response> {
-  const pw = sessionStorage.getItem(AUTH_KEY) ?? "";
-  return fetch(`${API}/mylab/${path}`, { headers: { "X-MyLab-Password": encodeURIComponent(pw) } }).then(r => {
+  const token = sessionStorage.getItem(AUTH_KEY) ?? "";
+  return fetch(`${API}/mylab/${path}`, { headers: { "X-MyLab-Token": token } }).then(r => {
     if (r.status === 401) {
       sessionStorage.removeItem(AUTH_KEY);
       window.dispatchEvent(new Event(LOCK_EVENT));
@@ -141,11 +141,12 @@ function LockGate({ onUnlock }: { onUnlock: () => void }) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ password: pw }),
       });
-      if (res.ok) {
-        sessionStorage.setItem(AUTH_KEY, pw);
+      const token = res.ok ? (await res.json()).token : null;
+      if (token) {
+        sessionStorage.setItem(AUTH_KEY, token);
         onUnlock();
       } else {
-        setError(t("mylab.lock.wrong"));
+        setError(t(res.status === 429 ? "mylab.lock.tooMany" : "mylab.lock.wrong"));
         setPw("");
         inputRef.current?.focus();
       }
@@ -635,6 +636,7 @@ export default function MyLabSection() {
   const [mainView, setMainView] = useState<MainView>("portfolio");
 
   useEffect(() => {
+    sessionStorage.removeItem("mylab_pw");  // 이전 판이 평문으로 남긴 비밀번호 정리
     if (sessionStorage.getItem(AUTH_KEY)) setUnlocked(true);
     const lock = () => { setUnlocked(false); setPortfolio(null); };
     window.addEventListener(LOCK_EVENT, lock);

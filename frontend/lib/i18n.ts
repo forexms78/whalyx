@@ -111,6 +111,7 @@ export const DICT: Record<Lang, Record<string, string>> = {
     "mylab.lock.placeholder": "암호 입력",
     "mylab.lock.btn":         "입장",
     "mylab.lock.wrong":       "암호가 틀렸습니다",
+    "mylab.lock.tooMany":     "시도가 너무 많아요. 10분 뒤 다시 해 주세요",
     "mylab.empty":            "아직 분석 파일이 없습니다. stock78/analyses/ 폴더에 MD 파일을 추가하세요.",
     "mylab.loading":          "분석 목록 불러오는 중...",
     "mylab.error":            "목록을 불러오지 못했습니다",
@@ -159,6 +160,7 @@ export const DICT: Record<Lang, Record<string, string>> = {
     "etflaunch.detail.ai":       "AI 해설",
     "etflaunch.detail.loading":  "상세 정보 불러오는 중...",
     "etflaunch.detail.error":    "상세 정보를 불러오지 못했습니다",
+    "etflaunch.detail.preparing": "상세 해설은 준비 중이에요",
     "etflaunch.days.suffix":     "일 전",
   },
   en: {
@@ -269,6 +271,7 @@ export const DICT: Record<Lang, Record<string, string>> = {
     "mylab.lock.placeholder": "Enter passphrase",
     "mylab.lock.btn":         "Enter",
     "mylab.lock.wrong":       "Incorrect passphrase",
+    "mylab.lock.tooMany":     "Too many attempts. Try again in 10 minutes",
     "mylab.empty":            "No analyses yet. Add MD files to stock78/analyses/.",
     "mylab.loading":          "Loading analyses...",
     "mylab.error":            "Failed to load list",
@@ -317,6 +320,7 @@ export const DICT: Record<Lang, Record<string, string>> = {
     "etflaunch.detail.ai":       "AI Explanation",
     "etflaunch.detail.loading":  "Loading details...",
     "etflaunch.detail.error":    "Failed to load details",
+    "etflaunch.detail.preparing": "Detailed analysis is coming soon",
     "etflaunch.days.suffix":     "days ago",
   },
 };

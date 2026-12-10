@@ -15,7 +15,8 @@
 설계 원칙
   - 모든 함수 sync. 외부 소스 실패 시 예외를 삼키고 빈/부분 데이터로 graceful 처리(크래시 금지).
   - 날짜는 절대 Gemini로 생성하지 않음(팩트 수집만). Gemini는 ai_oneliner / ai_explanation 텍스트에만.
-  - Gemini 호출량 방어: 시장별 상위 15개(예정 임박순 → 최근 최신순)만 해설 생성. 16위 이하는 기본정보만.
+  - Gemini 호출량 방어: 카드 한줄은 버킷별 상위 ONELINER_PER_BUCKET개를 1회로 묶음.
+    상세 해설은 티커 보유 카드 전부(스케줄러가 해설 있는 상세는 7일 재사용).
   - as_of = datetime.now(timezone.utc).isoformat(). D-day는 프론트가 실시간 계산.
 """
 
@@ -42,9 +43,6 @@ SYSTEM = (
 # 카드 AI 한줄(oneliner) 생성 상한 — 버킷(예정/최근)별 각각 상위 N개.
 # 합산 슬라이스(예정+최근)로 하면 예정 건수가 많을 때 최근(매수 가능·실데이터)이 0개가 되므로 버킷별로 분배한다.
 ONELINER_PER_BUCKET = 8
-# 상세(구성종목+해설) 사전 캐시 개수 — 티커 보유 항목(=상장 완료) 우선.
-# 나머지는 엔드포인트가 DB 미스 시 라이브 빌드(+캐시)하므로 모든 종목이 클릭 가능.
-DETAIL_PRECACHE_N = 6
 
 # 최근 상장 필터 기준일 수
 RECENT_DAYS = 30
@@ -551,25 +549,38 @@ def _fetch_kr_holdings(isin: str) -> list[dict]:
 # Gemini 해설
 # ─────────────────────────────────────────────
 
-def _gemini_oneliner(item: dict) -> str:
-    """카드용 AI 한줄. 실패 시 빈 문자열(프론트가 graceful 처리)."""
-    from backend.utils.gemini import call_gemini
-    try:
+def _gemini_oneliners(items: list[dict]) -> dict[str, str]:
+    """카드용 AI 한줄을 Gemini 1회로 묶어 생성 → {번호(문자열): 한줄}. 실패·누락은 빈 결과(프론트가 graceful 처리)."""
+    from backend.utils.gemini import call_gemini, parse_json_list
+    if not items:
+        return {}
+    blocks = []
+    for i, item in enumerate(items):
         status_kr = "상장 예정" if item["status"] == "upcoming" else "최근 상장"
-        prompt = (
+        blocks.append(
+            f"[{i}]\n"
             f"ETF: {item.get('name', '')}\n"
             f"티커: {item.get('ticker', '미정')}\n"
             f"운용사: {item.get('issuer', '미상')}\n"
             f"추종지수/테마: {item.get('index_name', '') or item.get('category', '') or '미공시'}\n"
-            f"상태: {status_kr}\n\n"
-            "이 ETF가 무엇에 투자하는지 핵심만 한 문장(40자 내외)으로. "
-            "한국어. 따옴표/이모지 없이 평서문으로."
+            f"상태: {status_kr}"
         )
-        text = call_gemini(prompt, SYSTEM)
-        text = text.strip().strip('"').strip()
-        return text[:80] if len(text) > 80 else text
+    prompt = (
+        "\n\n".join(blocks)
+        + "\n\n각 ETF([번호])가 무엇에 투자하는지 핵심만 한 문장(40자 내외)으로. "
+        "한국어. 따옴표/이모지 없이 평서문으로. 코드블록 없이 아래 JSON 배열로만 응답:\n"
+        '[{"id": "번호 그대로", "text": "한 문장"}]\n'
+        f"반드시 입력된 {len(items)}개 모두 포함하세요."
+    )
+    try:
+        rows = parse_json_list(call_gemini(prompt, SYSTEM, json_mode=True))
+        out = {}
+        for r in rows:
+            text = str(r.get("text") or "").strip().strip('"').strip()
+            out[str(r.get("id"))] = text[:80]
+        return out
     except Exception:
-        return ""
+        return {}
 
 
 def _gemini_explanation(item: dict, holdings: list[dict]) -> str:
@@ -595,10 +606,22 @@ def _gemini_explanation(item: dict, holdings: list[dict]) -> str:
         return ""
 
 
-def _apply_gemini_oneliners(items: list[dict], cap: int) -> None:
-    """정렬된 리스트 상위 cap개에만 ai_oneliner 채움(in-place)."""
-    for i, item in enumerate(items):
-        item["ai_oneliner"] = _gemini_oneliner(item) if i < cap else ""
+def _apply_gemini_oneliners(buckets: list[list[dict]], cap: int, list_key: str) -> None:
+    """각 버킷(예정·최근) 상위 cap개에만 ai_oneliner 채움(in-place). 전 버킷을 Gemini 1회로 묶어 호출.
+    묶음 호출 실패·누락 항목은 직전 목록 캐시(list_key)의 같은 종목 한줄을 이어받는다."""
+    def _card_id(it: dict) -> str:
+        return (str(it.get("ticker") or "").strip().upper()) or str(it.get("name") or "")
+
+    targets = [it for b in buckets for it in b[:cap]]
+    texts = _gemini_oneliners(targets)
+    prev_listing = db_get(list_key, ttl=10**9) or {}
+    prev = {_card_id(it): it.get("ai_oneliner") or ""
+            for bucket in ("upcoming", "recent") for it in prev_listing.get(bucket, [])}
+    for b in buckets:
+        for item in b:
+            item["ai_oneliner"] = prev.get(_card_id(item), "")
+    for i, item in enumerate(targets):
+        item["ai_oneliner"] = texts.get(str(i)) or item["ai_oneliner"]
 
 
 def _strip_internal(items: list[dict]) -> list[dict]:
@@ -625,16 +648,15 @@ def _strip_internal(items: list[dict]) -> list[dict]:
 
 def collect_us_launches() -> dict:
     """미국 ETF 신규상장 수집 → {as_of, upcoming, recent}.
-    정렬: 예정(임박순=접수일 최신) → 최근(최신순). Gemini 해설은 합쳐서 상위 15개만."""
+    정렬: 예정(임박순=접수일 최신) → 최근(최신순)."""
     upcoming = _fetch_us_upcoming()
     recent = _fetch_us_recent()
 
     # 카드 한줄은 버킷별 상위 N개에만(예정·최근 각각). 합산 슬라이스 시 예정이 많으면
     # 최근(매수 가능·실데이터)이 oneliner를 못 받는 문제를 방지.
-    _apply_gemini_oneliners(upcoming, ONELINER_PER_BUCKET)
-    _apply_gemini_oneliners(recent, ONELINER_PER_BUCKET)
+    _apply_gemini_oneliners([upcoming, recent], ONELINER_PER_BUCKET, KEY_US)
 
-    # 상세 사전캐시 후보: 티커 보유분(=상장 완료, 구성종목 조회 가능) 우선. 나머지는 엔드포인트가 라이브 빌드.
+    # 상세 사전캐시 대상: 목록 카드 중 티커 보유분 전부 — 엔드포인트는 DB만 읽어 캐시에 없으면 404.
     detail_candidates = [it for it in (recent + upcoming) if (it.get("ticker") or "").strip()]
 
     result = {
@@ -642,7 +664,7 @@ def collect_us_launches() -> dict:
         "upcoming": _strip_internal(upcoming),
         "recent":   _strip_internal(recent),
         # 스케줄러 상세 빌드용 신선 항목(ISIN/정렬키 포함). db_set 전 pop 됨 — 엔드포인트엔 노출 안 함.
-        "_raw_top": detail_candidates[:DETAIL_PRECACHE_N],
+        "_raw_top": detail_candidates,
     }
     return result
 
@@ -655,8 +677,7 @@ def collect_kr_launches() -> dict:
     # KRX 인증 게이트로 recent가 비는 것이 현재 정상 경로(상장일 보유 공개 피드 부재).
     # 네이버 etfItemList는 상장일이 없어 '최근 30일' 단독 산출이 불가 → 목록 보강에만 한정.
 
-    _apply_gemini_oneliners(upcoming, ONELINER_PER_BUCKET)
-    _apply_gemini_oneliners(recent, ONELINER_PER_BUCKET)
+    _apply_gemini_oneliners([upcoming, recent], ONELINER_PER_BUCKET, KEY_KR)
 
     detail_candidates = [it for it in (recent + upcoming) if (it.get("ticker") or "").strip()]
 
@@ -665,13 +686,13 @@ def collect_kr_launches() -> dict:
         "upcoming": _strip_internal(upcoming),
         "recent":   _strip_internal(recent),
         # 스케줄러 상세 빌드용 신선 항목(ISIN/정렬키 포함). db_set 전 pop 됨 — 엔드포인트엔 노출 안 함.
-        "_raw_top": detail_candidates[:DETAIL_PRECACHE_N],
+        "_raw_top": detail_candidates,
     }
     return result
 
 
 # ─────────────────────────────────────────────
-# 상세 빌드 (스케줄러가 상위 15개 미리 캐시 / 엔드포인트는 DB만 읽음)
+# 상세 빌드 (스케줄러가 티커 보유 카드 전부 미리 캐시 / 엔드포인트는 DB만 읽음)
 # ─────────────────────────────────────────────
 
 def build_detail(market: str, ticker: str, item: dict | None = None) -> dict:

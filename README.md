@@ -3,7 +3,7 @@
 [![Python](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![Next.js](https://img.shields.io/badge/Next.js-16-black?logo=next.js)](https://nextjs.org/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.115-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
-[![Gemini](https://img.shields.io/badge/Gemini-2.5_Flash-4285F4?logo=google&logoColor=white)](https://ai.google.dev/)
+[![Gemini](https://img.shields.io/badge/Gemini-3.1_Flash_Lite-4285F4?logo=google&logoColor=white)](https://ai.google.dev/)
 [![Render](https://img.shields.io/badge/Deploy-Render-46E3B7?logo=render&logoColor=white)](https://render.com/)
 [![Vercel](https://img.shields.io/badge/Deploy-Vercel-000?logo=vercel)](https://vercel.com/)
 
@@ -21,7 +21,7 @@ AI가 오늘의 핵심 뉴스를 골라주고, 그에 따른 자산 변화와 �
 
 ## 어떤 정보를 보여주는가
 
-대시보드를 열면 가장 먼저 보이는 것은 ETF 포트폴리오 평균 수익률과 마켓 드라이버다. Gemini 2.5 Flash가 글로벌 뉴스 20개 중 오늘 시장을 가장 크게 움직이는 3개를 골라 bullish / bearish / mixed로 판단한다.
+대시보드를 열면 가장 먼저 보이는 것은 ETF 포트폴리오 평균 수익률과 마켓 드라이버다. Gemini 3.1 Flash Lite가 글로벌 뉴스 20개 중 오늘 시장을 가장 크게 움직이는 3개를 골라 bullish / bearish / mixed로 판단한다.
 
 그 아래에 **미장 ETF / 국장 ETF**가 AUM(운용자산) 순위로 정렬된다. 각 ETF 카드에는 7일·1개월·6개월·1년 등락률이 한눈에 표시되고, RSI·52주 위치·추세 판정·Gemini AI 종합 시그널(STRONG_BUY ~ STRONG_SELL)이 붙는다.
 
@@ -29,7 +29,7 @@ ETF를 클릭하면 편입 종목이 펼쳐진다. 바 차트로 어떤 종목�
 
 ```mermaid
 flowchart LR
-    A["Google News RSS\n글로벌 20개"] --> B["Gemini 2.5 Flash\n핵심 뉴스 3선"]
+    A["Google News RSS\n글로벌 20개"] --> B["Gemini 3.1 Flash Lite\n핵심 뉴스 3선"]
     B --> C["마켓 드라이버\nbullish / bearish / mixed"]
 
     D["KIS · Finnhub · Yahoo\n1년 일봉 + AUM"] --> E["기술적 지표\nRSI / MA / 52주 / 추세"]
@@ -58,12 +58,12 @@ flowchart LR
 
 ETF·주식 매수/매도 타이밍은 기술적 지표 + AI 종합 판정으로 결정된다. 스케줄러가 30분마다 미장·국장 ETF와 미국·한국 주식 수십 종의 1년 일봉 데이터를 수집한다. 한국 종목은 KIS 한국투자증권 Open API로 거래소에 직결하고, 미국 종목은 Finnhub와 Yahoo Finance에서 받는다.
 
-수집된 종가 데이터로 5가지 기술적 지표를 계산한다 — RSI(14), 52주 고저 위치, 50/200일 이동평균, 골든크로스 여부, 1주~1년 수익률. 이 지표를 Gemini 2.5 Flash에 전 종목 일괄로 던져 STRONG_BUY / BUY / HOLD / SELL / STRONG_SELL 판정과 한 줄 근거를 받는다.
+수집된 종가 데이터로 5가지 기술적 지표를 계산한다 — RSI(14), 52주 고저 위치, 50/200일 이동평균, 골든크로스 여부, 1주~1년 수익률. 이 지표를 Gemini 3.1 Flash Lite에 전 종목 일괄로 던져 STRONG_BUY / BUY / HOLD / SELL / STRONG_SELL 판정과 한 줄 근거를 받는다.
 
 ```mermaid
 flowchart LR
     A["KIS · Finnhub · Yahoo\n수십 종 1년 일봉"] --> B["기술적 지표 계산\nRSI / MA50 / MA200\n52주 위치 / 골든크로스"]
-    B --> C["Gemini 2.5 Flash\n전 종목 배치 1회 호출"]
+    B --> C["Gemini 3.1 Flash Lite\n전 종목 배치 1회 호출"]
     C --> D["ABCE 보정\n추세 가드 + 안전성"]
     D --> E["시그널 카드\nSTRONG_BUY ~ STRONG_SELL"]
 ```
@@ -104,9 +104,9 @@ flowchart TD
 
     subgraph Scheduler["APScheduler — 백그라운드 전담"]
         J1["주가·시세\n10분 주기 (KIS + Finnhub + Yahoo)"]
-        J2["investor / hot 종목 AI 인사이트\n1시간 주기 (Gemini)"]
-        J3["마켓 드라이버\n30분 주기 (Gemini)"]
-        J4["ETF·주식 시그널\n30분 주기 (지표 + Gemini 배치)"]
+        J2["investor / hot 종목 AI 인사이트\n6시간 주기 (Gemini 묶음 1회)"]
+        J3["마켓 드라이버\n4시간 주기 (Gemini)"]
+        J4["ETF·주식 시그널\n3시간 주기 (지표 + Gemini 배치)"]
         J5["외국인 매매\nKST 16:30/17:30 (네이버 + KIS)"]
     end
 
@@ -140,8 +140,8 @@ flowchart TD
 
     subgraph Scheduler["APScheduler 백그라운드 잡"]
         S1["investors / stocks_hot / recommendations\n10분 — KIS + Finnhub + Yahoo"]
-        S2["etf_signals + AUM\n30분 — 지표 + Gemini 배치\n→ prediction_log 저장"]
-        S3["market_driver\n30분 — Gemini"]
+        S2["etf_signals + AUM\n3시간 — 지표 + Gemini 배치\n→ prediction_log 저장"]
+        S3["market_driver\n4시간 — Gemini"]
         S4["rates\n30분 — 한국은행 ECOS + FRED"]
         S5["foreign_flow\nKST 16:30/17:30 — 네이버 + KIS"]
         S6["evaluate_predictions\nKST 18:30 — 전날 예측 적중 여부"]
@@ -154,7 +154,7 @@ flowchart TD
         YF["Yahoo Finance\nETF 홀딩스 + 미국 폴백"]
         FRED["FRED (연준)\nFed 금리 · 국채 수익률"]
         BOK["한국은행 ECOS\n기준금리 · 국고채 · 환율"]
-        GEM["Gemini 2.5 Flash\ngoogle-genai 2.3"]
+        GEM["Gemini 3.1 Flash Lite\ngoogle-genai 2.3"]
         RSS["Google News RSS\nfeedparser (API 키 없음)"]
         CG["CoinGecko v3\n코인 + sparkline"]
     end
@@ -184,7 +184,7 @@ GET  /money-flow              # 자산군 30일 수익률 + 금리 환경
 GET  /crypto                  # 코인 시세 + 7일 sparkline
 GET  /realestate              # 한국 부동산 지표
 GET  /commodities             # 원자재 시세
-GET  /mylab/portfolio         # 내 포트폴리오 실시간 평가 (X-MyLab-Password 헤더)
+GET  /mylab/portfolio         # 내 포트폴리오 실시간 평가 (POST /mylab/auth 로 받은 X-MyLab-Token)
 POST /admin/refresh-etf-signals   # ETF 시그널 캐시 즉시 갱신
 ```
 
@@ -196,7 +196,7 @@ POST /admin/refresh-etf-signals   # ETF 시그널 캐시 즉시 갱신
 |------|------|-----------|
 | Backend | FastAPI 0.115 + Python 3.11 | async 지원, 자동 OpenAPI 문서 |
 | Frontend | Next.js 16 + TypeScript + Tailwind v4 | App Router, 정적 최적화 |
-| AI | Gemini 2.5 Flash (google-genai 2.3) | 한국어 자연스러움, JSON mode, thinking_budget=0으로 응답 잘림 차단 |
+| AI | Gemini 3.1 Flash Lite (google-genai 2.3) | 한국어 자연스러움, JSON mode, thinking_budget=0으로 응답 잘림 차단 |
 | 한국 주가 | KIS 한국투자증권 Open API | 거래소 직결, Yahoo 대비 ~20분 신선 (시세·외국인 매매) |
 | 한국 재무·공시 | DART 전자공시 (금융감독원) | ROE·부채비율·매출성장 공식 재무 + 유상증자·전환사채 긴급 공시 |
 | 미국 주가·펀더멘털 | Finnhub | 공식 API로 시세·펀더멘털·뉴스·애널리스트 (Yahoo 의존 감소) |
@@ -233,6 +233,7 @@ NEXT_PUBLIC_API_URL=http://localhost:8000 npm run dev
 
 | 버전 | 날짜 | 내용 |
 |------|------|------|
+| v1.21.0 | 2026-12-10 | feat — 무료 등급 맞춤: Gemini 3.1 Flash Lite 로 전환·하루 호출 약 850→110회(묶음 호출·주기 조정·하루 상한 450), 실패 시 직전 값 유지 · AI 추천 채점이 서버가 꺼진 날도 만기일 이후 첫 거래일 종가로 따라잡음 · My Lab 은 12시간 출입증 방식, 로그인 대입 제한 · ETF 상세·관리 주소 공개 호출 차단 |
 | v1.20.7 | 2026-12-10 | fix — My Lab 개인 포트폴리오 데이터가 비밀번호 없이 공개되던 문제 수정: /mylab/* 읽기는 X-MyLab-Password 헤더가 맞아야 열림(서버 암호 미설정 시 거부), /debug/* 는 X-Admin-Token(ADMIN_TOKEN) 필수 |
 | v1.20.6 | 2026-12-08 | chore — MIT 라이선스(LICENSE) 추가 |
 | v1.20.5 | 2026-11-05 | chore — Whalyx 당분간 미사용으로 한국투자증권 연동 전체 차단(KIS_DISABLED, 토큰 발급 0). 다시 쓰려면 kis_trader.py 의 KIS_DISABLED = False |

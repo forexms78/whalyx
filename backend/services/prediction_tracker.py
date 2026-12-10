@@ -2,7 +2,7 @@
 
 비대칭 학습 루프:
   [1] save_snapshot                — today_picks 직후 호출, 진입가/근거 보존
-  [2] verify_past_predictions      — 매일 새벽, 1d/7d/30d 만기 도래분 hit 판정
+  [2] verify_past_predictions      — 매일 새벽, 만기 지난 미채점분(밀린 것 포함) 만기 종가로 hit 판정
   [3] analyze_failures             — 빗나간 케이스만 Gemini로 root_cause+avoid_rule 생성
   [4] get_active_failure_patterns  — 다음 today_picks 생성 시 회피 규칙 + score 페널티 주입
 
@@ -95,18 +95,35 @@ def save_snapshot(picks_result: dict) -> int:
 # 2. 검증 — 매일 새벽 실행
 # ─────────────────────────────────────────────────────────────
 
-def _fetch_current_price(ticker: str) -> float | None:
-    """Yahoo Finance REST로 현재가 1개 조회 (today_picks와 동일 경로)"""
+def _fetch_closes(ticker: str, start: date, end: date) -> list[tuple[date, float]]:
+    """Yahoo Finance chart API로 [start, end] 일봉 종가 조회 → [(거래일, 종가)] 오름차순.
+    거래일은 거래소 시간대(meta.gmtoffset) 기준. 실패하면 빈 리스트."""
     import requests
     try:
-        url = f"https://query2.finance.yahoo.com/v8/finance/chart/{ticker}?interval=1d&range=2d"
+        p1 = int(datetime.combine(start, datetime.min.time(), tzinfo=timezone.utc).timestamp())
+        p2 = int(datetime.combine(end + timedelta(days=1), datetime.min.time(), tzinfo=timezone.utc).timestamp())
+        url = f"https://query2.finance.yahoo.com/v8/finance/chart/{ticker}?interval=1d&period1={p1}&period2={p2}"
         r = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=8)
         r.raise_for_status()
         result = r.json()["chart"]["result"][0]
-        closes = [c for c in result["indicators"]["quote"][0]["close"] if c is not None]
-        return round(float(closes[-1]), 4) if closes else None
+        off = result["meta"].get("gmtoffset") or 0
+        closes = result["indicators"]["quote"][0]["close"]
+        return [
+            (datetime.fromtimestamp(ts + off, tz=timezone.utc).date(), round(float(c), 4))
+            for ts, c in zip(result["timestamp"], closes) if c is not None
+        ]
     except Exception:
-        return None
+        return []
+
+
+def _close_on_or_after(closes: list[tuple[date, float]], target: date) -> float | None:
+    """만기 종가 = 만기일 당일 또는 그 이후 첫 거래일 종가. 아직 없으면 None(다음 회차에 채점).
+    직전 거래일 종가를 쓰면 금·토·일 스냅샷의 1d 만기가 진입가와 같은 종가가 돼 수익률 0 으로 채점된다."""
+    best = None
+    for d, c in closes:
+        if d >= target and (best is None or d < best[0]):
+            best = (d, c)
+    return best[1] if best else None
 
 
 def _is_hit(pick_type: str, ret_pct: float) -> bool:
@@ -119,9 +136,16 @@ def _is_hit(pick_type: str, ret_pct: float) -> bool:
     return abs(ret_pct) >= 1.0
 
 
+VERIFY_BATCH_LIMIT = 200  # horizon당 한 회차 채점 상한 — 오래 밀린 경우 며칠에 나눠 따라잡는다
+VERIFY_GIVEUP_DAYS = 45   # 만기 후 이 일수가 지나도 미채점이면(상장폐지 등 종가 없음) 포기 — 오래된 순 limit 앞자리를 막지 않게
+ANALYZE_MATURITY_DAYS = 30  # 실패 분석은 만기일이 이 일수 안인 것만 (밀려서 늦게 채점된 옛 건 제외)
+
+
 def verify_past_predictions() -> dict:
-    """hit_*d 컬럼이 NULL인 만기 도래 스냅샷을 검증.
-    오늘 기준 D-1, D-7, D-30 도래분 처리."""
+    """hit_*d 컬럼이 NULL이고 만기(snapshot_date + N일)가 지난 스냅샷을 검증 (만기 후 VERIFY_GIVEUP_DAYS일 이내).
+    서버가 꺼져 있던 날의 만기분도 다음 실행에서 채점된다.
+    가격은 오늘 가격이 아니라 만기일(주말·휴장이면 그 이후 첫 거래일) 종가 — 아직 없으면 다음 회차로 미룬다.
+    잡은 UTC 22:00(미 장 마감 뒤)에 돌아 당일 일봉도 확정 종가다."""
     sb = _get_client()
     if not sb:
         return {"verified": 0}
@@ -130,22 +154,25 @@ def verify_past_predictions() -> dict:
     horizons = [(1, "1d"), (7, "7d"), (30, "30d")]
     total_verified = 0
 
-    # 검증 대상 종목 모음 (가격 조회 1회만)
-    candidates: dict[str, list[tuple[int, str, str, float, str]]] = {}
-    # ticker → [(snapshot_id, horizon_label, pick_type, entry_price, snapshot_date), ...]
+    # ticker → [(snapshot_id, horizon_label, pick_type, entry_price, maturity_date), ...]
+    candidates: dict[str, list[tuple[int, str, str, float, date]]] = {}
 
-    for days_ago, label in horizons:
-        target_date = (today - timedelta(days=days_ago)).isoformat()
-        hit_col = f"hit_{label}"
+    for days, label in horizons:
+        cutoff = (today - timedelta(days=days)).isoformat()
+        giveup = (today - timedelta(days=days + VERIFY_GIVEUP_DAYS)).isoformat()
         try:
             r = sb.table("prediction_snapshots") \
                 .select("id,ticker,pick_type,entry_price,snapshot_date") \
-                .eq("snapshot_date", target_date) \
-                .is_(hit_col, "null") \
+                .lte("snapshot_date", cutoff) \
+                .gte("snapshot_date", giveup) \
+                .is_(f"hit_{label}", "null") \
+                .order("snapshot_date") \
+                .limit(VERIFY_BATCH_LIMIT) \
                 .execute()
             for row in (r.data or []):
+                maturity = date.fromisoformat(row["snapshot_date"]) + timedelta(days=days)
                 candidates.setdefault(row["ticker"], []).append((
-                    row["id"], label, row["pick_type"], float(row["entry_price"]), row["snapshot_date"]
+                    row["id"], label, row["pick_type"], float(row["entry_price"]), maturity
                 ))
         except Exception as e:
             logger.error(f"[prediction_tracker] 만기 조회 실패 ({label}): {e}")
@@ -153,29 +180,27 @@ def verify_past_predictions() -> dict:
     if not candidates:
         return {"verified": 0}
 
-    # 현재가 병렬 조회
-    prices: dict[str, float] = {}
+    # 종목별 종가 병렬 조회 — 가장 이른 만기일부터 오늘까지 (만기가 주말·연휴면 그 뒤 첫 거래일을 찾는다)
+    closes: dict[str, list[tuple[date, float]]] = {}
     with ThreadPoolExecutor(max_workers=5) as ex:
-        futs = {ex.submit(_fetch_current_price, t): t for t in candidates}
+        futs = {}
+        for t, jobs in candidates.items():
+            futs[ex.submit(_fetch_closes, t, min(j[4] for j in jobs), today)] = t
         for fut in as_completed(futs):
-            t = futs[fut]
-            p = fut.result()
-            if p is not None:
-                prices[t] = p
+            closes[futs[fut]] = fut.result()
 
     # 업데이트
     for ticker, jobs in candidates.items():
-        cur = prices.get(ticker)
-        if cur is None:
-            continue
-        for snapshot_id, label, pick_type, entry, _ in jobs:
+        for snapshot_id, label, pick_type, entry, maturity in jobs:
+            px = _close_on_or_after(closes.get(ticker, []), maturity)
+            if px is None:
+                continue
             try:
-                ret_pct = round((cur - entry) / entry * 100, 2)
-                hit = _is_hit(pick_type, ret_pct)
+                ret_pct = round((px - entry) / entry * 100, 2)
                 update = {
-                    f"price_{label}": cur,
+                    f"price_{label}": px,
                     f"ret_{label}":   ret_pct,
-                    f"hit_{label}":   hit,
+                    f"hit_{label}":   _is_hit(pick_type, ret_pct),
                 }
                 sb.table("prediction_snapshots").update(update).eq("id", snapshot_id).execute()
                 total_verified += 1
@@ -249,7 +274,10 @@ def analyze_failures(limit_per_horizon: int = 10) -> dict:
         return {"analyzed": 0}
 
     analyzed = 0
-    for horizon in ("1d", "7d", "30d"):
+    today = date.today()
+    for horizon, days in (("1d", 1), ("7d", 7), ("30d", 30)):
+        # 만기일(snapshot_date + days)이 최근 ANALYZE_MATURITY_DAYS일 안인 것만 — 밀린 옛 건은 채점만 하고 분석 제외
+        oldest = (today - timedelta(days=days + ANALYZE_MATURITY_DAYS)).isoformat()
         hit_col = f"hit_{horizon}"
         ret_col = f"ret_{horizon}"
         try:
@@ -259,6 +287,7 @@ def analyze_failures(limit_per_horizon: int = 10) -> dict:
             r = sb.table("prediction_snapshots") \
                 .select("*") \
                 .eq(hit_col, False) \
+                .gte("snapshot_date", oldest) \
                 .order("snapshot_date", desc=True) \
                 .limit(limit_per_horizon * 3) \
                 .execute()

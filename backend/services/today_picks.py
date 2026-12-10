@@ -22,7 +22,7 @@ from backend.services.prediction_tracker import (
     apply_score_penalty,
     build_lesson_prompt_block,
 )
-from backend.utils.gemini import call_gemini
+from backend.utils.gemini import call_gemini, parse_json_list
 
 load_dotenv()
 
@@ -163,26 +163,32 @@ def _finbert_sentiment(texts: list[str]) -> float:
 # Gemini 추천 이유 생성
 # ─────────────────────────────────────────────
 
-def _gemini_reason(ticker: str, name: str, momentum: float, sentiment: float, volume_ratio: float, pick_type: str, lesson_block: str = "") -> str:
-    """Gemini 2.5 Flash로 추천 이유 1~2문장 생성 (한국어). 실패 시 폴백 문자열.
+def _gemini_reasons(rows: list[dict], lesson_block: str = "") -> dict[str, str]:
+    """추천 이유 1~2문장을 Gemini 1회로 묶어 생성 → {ticker: 이유}. 호출·파싱 실패나 누락 종목은 폴백 문자열.
+    rows: [{ticker, name, momentum, sentiment, volume_ratio, pick_type}]
     lesson_block: prediction_tracker가 만든 회피 규칙 블록. 비어있지 않으면 프롬프트 상단에 주입."""
+    type_kr = {"buy": "매수 추천", "sell": "매도 추천", "watch": "관심 종목"}
+    blocks = "\n\n".join(
+        f"[{r['ticker']}] {r['name']}\n"
+        f"30일 수익률: {r['momentum']:+.1f}%\n"
+        f"뉴스 감성 점수: {r['sentiment']:+.2f} (-1=부정, 0=중립, +1=긍정)\n"
+        f"거래량 비율 (오늘/20일평균): {r['volume_ratio']:.1f}x\n"
+        f"판단: {type_kr[r['pick_type']]}"
+        for r in rows
+    )
+    prompt = (
+        f"{lesson_block}{blocks}\n\n"
+        "각 종목([티커])이 왜 지금 이 판단을 받았는지 1~2문장으로 간결하게 설명해. 한국어로. 수치를 직접 언급해. "
+        "만약 상단의 회피 규칙에 매칭되는 패턴이 있다면 그 점도 짧게 언급해. 코드블록 없이 아래 JSON 배열로만 응답:\n"
+        '[{"id": "티커 그대로", "reason": "이유"}]\n'
+        f"반드시 입력된 {len(rows)}개 모두 포함하세요."
+    )
     try:
-        type_kr = {"buy": "매수 추천", "sell": "매도 추천", "watch": "관심 종목"}[pick_type]
-        prompt = (
-            f"{lesson_block}"
-            f"종목: {ticker} ({name})\n"
-            f"30일 수익률: {momentum:+.1f}%\n"
-            f"뉴스 감성 점수: {sentiment:+.2f} (-1=부정, 0=중립, +1=긍정)\n"
-            f"거래량 비율 (오늘/20일평균): {volume_ratio:.1f}x\n"
-            f"판단: {type_kr}\n\n"
-            "위 데이터를 근거로 이 종목이 왜 지금 이 판단을 받았는지 "
-            "1~2문장으로 간결하게 설명해. 한국어로. 수치를 직접 언급해. "
-            "만약 상단의 회피 규칙에 매칭되는 패턴이 있다면 그 점도 짧게 언급해."
-        )
-        text = call_gemini(prompt)
-        return text[:160] if len(text) > 160 else text
+        parsed = parse_json_list(call_gemini(prompt, json_mode=True))
+        got = {str(x.get("id")): str(x.get("reason") or "").strip()[:160] for x in parsed}  # null 은 빈 값 → 폴백
     except Exception:
-        return "데이터 분석 중"
+        got = {}
+    return {r["ticker"]: got.get(r["ticker"]) or "데이터 분석 중" for r in rows}
 
 
 # ─────────────────────────────────────────────
@@ -287,15 +293,20 @@ def get_today_picks() -> dict:
     rest          = [t for t, _ in sorted_by_score[3:-3]]
     watch_tickers = sorted(rest, key=lambda t: -prices[t]["volume_ratio"])[:3]
 
-    # 5. Gemini 이유 생성 (9종목) — lesson_block 주입
-    def _build_card(ticker: str, pick_type: str) -> dict:
+    # 5. Gemini 이유 생성 (9종목을 1회 호출로) — lesson_block 주입
+    pick_types = {**{t: "buy" for t in buy_tickers}, **{t: "sell" for t in sell_tickers},
+                  **{t: "watch" for t in watch_tickers}}
+    reasons = _gemini_reasons([
+        {
+            "ticker": t, "name": TICKER_NAMES.get(t, t),
+            "momentum": prices[t]["momentum_30d"], "sentiment": sentiments.get(t, 0.0),
+            "volume_ratio": prices[t]["volume_ratio"], "pick_type": pick_type,
+        }
+        for t, pick_type in pick_types.items()
+    ], lesson_block=lesson_block)
+
+    def _build_card(ticker: str) -> dict:
         p = prices[ticker]
-        reason = _gemini_reason(
-            ticker, TICKER_NAMES.get(ticker, ticker),
-            p["momentum_30d"], sentiments.get(ticker, 0.0),
-            p["volume_ratio"], pick_type,
-            lesson_block=lesson_block,
-        )
         return {
             "ticker":          ticker,
             "name":            TICKER_NAMES.get(ticker, ticker),
@@ -307,12 +318,12 @@ def get_today_picks() -> dict:
             "raw_score":       pre_penalty.get(ticker),
             "final_score":     final_scores.get(ticker),
             "matched_patterns": matched_map.get(ticker, []),
-            "reason":          reason,
+            "reason":          reasons[ticker],
         }
 
-    buy_cards   = [_build_card(t, "buy")   for t in buy_tickers]
-    sell_cards  = [_build_card(t, "sell")  for t in sell_tickers]
-    watch_cards = [_build_card(t, "watch") for t in watch_tickers]
+    buy_cards   = [_build_card(t) for t in buy_tickers]
+    sell_cards  = [_build_card(t) for t in sell_tickers]
+    watch_cards = [_build_card(t) for t in watch_tickers]
 
     generated_at = datetime.now(timezone.utc)
     result = {

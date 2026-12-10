@@ -1,6 +1,4 @@
-"""My Lab 읽기·/debug 는 비밀값 헤더가 맞을 때만 열린다 — 없거나 틀리거나 서버 값이 비어 있으면 401."""
-from urllib.parse import quote
-
+"""My Lab 읽기는 /mylab/auth 가 준 출입증, /debug 는 관리자 토큰이 맞을 때만 열린다 — 없거나 틀리거나 서버 값이 비어 있으면 401."""
 import pytest
 from fastapi.testclient import TestClient
 
@@ -23,21 +21,59 @@ def _no_github(monkeypatch):
         monkeypatch.setattr(mylab, fn, lambda name: {"content": ""})
 
 
-def _get(path, pw=None):
-    headers = {} if pw is None else {"X-MyLab-Password": quote(pw)}
+def _get(path, token=None):
+    headers = {} if token is None else {"X-MyLab-Token": token}
     return client.get(f"/mylab/{path}", headers=headers)
 
 
+def _login(pw="비번pw%1"):
+    r = client.post("/mylab/auth", json={"password": pw})
+    assert r.status_code == 200
+    return r.json()["token"]
+
+
 @pytest.mark.parametrize("path", MYLAB_PATHS)
-def test_mylab_requires_password(path):
+def test_mylab_requires_token(path):
+    token = _login()
     assert _get(path).status_code == 401
     assert _get(path, "wrong").status_code == 401
-    assert _get(path, "비번pw%1").status_code == 200
+    assert _get(path, token).status_code == 200
+
+
+def test_password_header_no_longer_opens():
+    assert client.get("/mylab/portfolio", headers={"X-MyLab-Password": "비번pw%1".encode()}).status_code == 401
+
+
+def test_token_expires_after_12h(monkeypatch):
+    t = [1_000_000.0]
+    monkeypatch.setattr(main.time, "time", lambda: t[0])
+    token = _login()
+    t[0] += 12 * 3600 - 1
+    assert _get("portfolio", token).status_code == 200
+    t[0] += 1
+    assert _get("portfolio", token).status_code == 401
+
+
+def test_forged_token_rejected():
+    exp, sig = _login().split(".")
+    later = str(int(exp) + 10**6)
+    for bad in (f"{later}.{sig}", f"{exp}.{sig[:-1]}0" if sig[-1] != "0" else f"{exp}.{sig[:-1]}1",
+                f"{exp}.", f".{sig}", "abc.def", "\u00b2.x".encode("latin-1"), f"{exp}.{sig}.x"):
+        assert _get("portfolio", bad).status_code == 401, bad
+
+
+def test_password_change_invalidates_token(monkeypatch):
+    token = _login()
+    monkeypatch.setattr(mylab, "MYLAB_PASSWORD", "새비번")
+    assert _get("portfolio", token).status_code == 401
+    assert _get("portfolio", _login("새비번")).status_code == 200
 
 
 @pytest.mark.parametrize("path", MYLAB_PATHS)
 def test_mylab_fails_closed_without_server_password(monkeypatch, path):
+    token = _login()
     monkeypatch.setattr(mylab, "MYLAB_PASSWORD", "")
+    assert _get(path, token).status_code == 401
     assert _get(path, "").status_code == 401
 
 

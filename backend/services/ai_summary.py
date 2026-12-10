@@ -1,7 +1,7 @@
 import json
 import re
 import time
-from backend.utils.gemini import call_gemini
+from backend.utils.gemini import call_gemini, parse_json_list
 
 SYSTEM = """
 당신은 월스트리트 투자 분석가입니다.
@@ -10,44 +10,68 @@ SYSTEM = """
 """
 
 
-def generate_investor_insight(investor_name: str, firm: str, recent_moves: str, news_titles: list[str]) -> str:
-    news_text = "\n".join([f"- {t}" for t in news_titles[:5]])
-    prompt = f"""
-투자자: {investor_name} ({firm})
-최근 포트폴리오 변화: {recent_moves}
+def _batch_insights(task: str, blocks: dict[str, str], fallback: dict[str, str]) -> dict[str, str]:
+    """항목 여러 개를 Gemini 한 번으로 분석. blocks: id -> 입력 설명, fallback: id -> 실패 시 문구.
+    호출 예외·JSON 파싱 실패·응답에서 빠진 id 는 해당 항목만 fallback 으로 채운다."""
+    if not blocks:
+        return {}
+    body = "\n\n".join(f"[{k}]\n{v}" for k, v in blocks.items())
+    prompt = f"""{task}
 
-최신 뉴스 헤드라인:
-{news_text or "뉴스 없음"}
+{body}
 
-위 정보를 바탕으로 이 투자자의 현재 투자 전략과 주목할 포인트를 3~4문장으로 분석해주세요.
-반드시 구체적이고 투자자에게 유용한 인사이트를 제공하세요.
-"""
+각 항목([...] 안의 id)에 대해 분석해 아래 JSON 배열로만 응답하세요. 코드블록 없이 순수 JSON만:
+[{{"id": "항목 id 그대로", "insight": "분석 문장 (한국어)"}}]
+반드시 입력된 {len(blocks)}개 항목 모두 포함하세요."""
     try:
-        return call_gemini(prompt, SYSTEM)
+        rows = parse_json_list(call_gemini(prompt, SYSTEM, json_mode=True))
+        got = {str(r.get("id")): str(r.get("insight") or "").strip() for r in rows}
     except Exception:
-        return f"{investor_name}의 최신 포트폴리오 동향을 분석 중입니다."
+        got = {}
+    return {k: got.get(k) or fallback[k] for k in blocks}
 
 
-def generate_stock_insight(ticker: str, name: str, change_pct: float, news_titles: list[str]) -> str:
-    news_text = "\n".join([f"- {t}" for t in news_titles[:4]])
-    direction = "상승" if change_pct >= 0 else "하락"
-    prompt = f"""
-종목: {name} ({ticker})
-최근 30일 수익률: {change_pct:+.1f}% ({direction})
+def generate_investor_insights(investors: list[dict]) -> dict[str, str]:
+    """투자자 여러 명 인사이트 한 번에. investors: [{id, name, firm, recent_moves, news_titles, prev_insight?}] -> {id: 문장}
+    실패·누락 항목은 prev_insight(직전 캐시 값)를 유지하고, 그것도 없을 때만 '분석 중' 문구."""
+    blocks, fallback = {}, {}
+    for inv in investors:
+        news_text = "\n".join(f"- {t}" for t in inv["news_titles"][:5])
+        blocks[inv["id"]] = (
+            f"투자자: {inv['name']} ({inv['firm']})\n"
+            f"최근 포트폴리오 변화: {inv['recent_moves']}\n"
+            f"최신 뉴스 헤드라인:\n{news_text or '뉴스 없음'}"
+        )
+        fallback[inv["id"]] = inv.get("prev_insight") or f"{inv['name']}의 최신 포트폴리오 동향을 분석 중입니다."
+    return _batch_insights(
+        "각 투자자의 현재 투자 전략과 주목할 포인트를 3~4문장으로 분석해주세요. "
+        "반드시 구체적이고 투자자에게 유용한 인사이트를 제공하세요.",
+        blocks, fallback,
+    )
 
-최신 뉴스:
-{news_text or "뉴스 없음"}
 
-이 종목의 최근 동향과 유명 투자자들이 주목하는 이유를 2~3문장으로 설명해주세요.
-"""
-    try:
-        return call_gemini(prompt, SYSTEM)
-    except Exception:
-        return f"{name} 종목 분석 중입니다."
+def generate_stock_insights(stocks: list[dict]) -> dict[str, str]:
+    """종목 여러 개 인사이트 한 번에. stocks: [{ticker, name, change_pct, news_titles, prev_insight?}] -> {ticker: 문장}
+    실패·누락 항목은 prev_insight(직전 캐시 값)를 유지하고, 그것도 없을 때만 '분석 중' 문구."""
+    blocks, fallback = {}, {}
+    for st in stocks:
+        news_text = "\n".join(f"- {t}" for t in st["news_titles"][:4])
+        direction = "상승" if st["change_pct"] >= 0 else "하락"
+        blocks[st["ticker"]] = (
+            f"종목: {st['name']} ({st['ticker']})\n"
+            f"최근 30일 수익률: {st['change_pct']:+.1f}% ({direction})\n"
+            f"최신 뉴스:\n{news_text or '뉴스 없음'}"
+        )
+        fallback[st["ticker"]] = st.get("prev_insight") or f"{st['name']} 종목 분석 중입니다."
+    return _batch_insights(
+        "각 종목의 최근 동향과 유명 투자자들이 주목하는 이유를 2~3문장으로 설명해주세요.",
+        blocks, fallback,
+    )
 
 
 _market_driver_cache: tuple[dict, float] | None = None
-_MARKET_DRIVER_TTL = 1800  # 30분
+# 3시간 — 스케줄러 주기(4시간)보다 짧아야 잡이 매번 새로 호출하고, 6시간 주기 daily_signal 은 직전 결과를 재사용한다
+_MARKET_DRIVER_TTL = 10800
 _MARKET_DRIVER_DB_KEY = "market_driver"
 
 

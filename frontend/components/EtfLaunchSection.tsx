@@ -460,7 +460,8 @@ function EtfLaunchModal({ market, base, now, onClose }: {
 }) {
   const { t, lang } = useT();
   const [detail, setDetail] = useState<EtfLaunchDetail | null>(null);
-  const [error, setError] = useState(false);
+  // 실패 시 보일 문구 키 — 404 는 아직 상세가 안 만들어진 것이라 '준비 중', 그 밖은 오류
+  const [error, setError] = useState<"etflaunch.detail.preparing" | "etflaunch.detail.error" | null>(null);
   // 예정 건(ticker 미정)은 상세 캐시가 없으므로 fetch 대상 아님 — 목록 카드 정보로 표시
   const hasDetail = !!base.ticker;
   // 로딩 = fetch 대상인데 아직 상세도 에러도 없는 상태 (동기 setState 없이 파생)
@@ -470,9 +471,12 @@ function EtfLaunchModal({ market, base, now, onClose }: {
     if (!base.ticker) return;
     let cancelled = false;
     fetch(`${API}/etf-launches/${market}/${base.ticker}`)
-      .then(r => { if (!r.ok) throw new Error(r.statusText); return r.json(); })
-      .then((d: EtfLaunchDetail) => { if (!cancelled) setDetail(d); })
-      .catch(() => { if (!cancelled) setError(true); });
+      .then(r => {
+        if (r.status === 404) { if (!cancelled) setError("etflaunch.detail.preparing"); return; }
+        if (!r.ok) throw new Error(r.statusText);
+        return r.json().then((d: EtfLaunchDetail) => { if (!cancelled) setDetail(d); });
+      })
+      .catch(() => { if (!cancelled) setError("etflaunch.detail.error"); });
     return () => { cancelled = true; };
   }, [market, base.ticker]);
 
@@ -527,8 +531,8 @@ function EtfLaunchModal({ market, base, now, onClose }: {
         ) : (
           <>
             {error && (
-              <div style={{ padding: "12px 28px", color: "var(--gold)", fontSize: 12 }}>
-                {t("etflaunch.detail.error")}
+              <div style={{ padding: "12px 28px", color: error === "etflaunch.detail.error" ? "var(--gold)" : "var(--fg-subtle)", fontSize: 12 }}>
+                {t(error)}
               </div>
             )}
 

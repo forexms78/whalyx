@@ -1,6 +1,10 @@
+import json
 import os
 import re
+import threading
 import time
+from datetime import datetime
+from zoneinfo import ZoneInfo
 from dotenv import load_dotenv
 from google import genai
 from google.genai import types
@@ -13,6 +17,43 @@ _client = genai.Client(
 )
 
 MOCK_MODE = os.getenv("MOCK_MODE", "false").lower() == "true"
+
+# 무료 등급 Flash-Lite(500 RPD) 기준. GEMINI_MODEL 로 덮어쓸 수 있다(빈 값이면 기본값).
+_MODEL = os.getenv("GEMINI_MODEL") or "gemini-3.1-flash-lite"
+# 하루 호출 상한 — 500 RPD 대비 여유. 넘기면 호출하지 않고 예외(호출자는 폴백 처리). 빈 값이면 기본값.
+_DAILY_LIMIT = int(os.getenv("GEMINI_DAILY_LIMIT") or "450")
+# Google RPD 는 태평양 시간 자정에 리셋된다 — 카운터도 같은 날짜 기준으로 센다
+_RPD_TZ = ZoneInfo("America/Los_Angeles")
+_usage = {"day": "", "n": 0}  # ponytail: 프로세스 메모리 카운터 — 재시작하면 0부터(영속화는 필요해지면)
+_usage_lock = threading.Lock()
+
+
+class GeminiDailyLimitError(RuntimeError):
+    """하루 호출 상한 초과 — 호출 없이 던진다."""
+
+
+def _count_call() -> None:
+    """태평양 시간 날짜가 바뀌면 리셋, 상한이면 예외, 아니면 1 증가. 재시도도 요청이므로 매 시도마다 센다."""
+    today = datetime.now(_RPD_TZ).strftime("%Y-%m-%d")
+    with _usage_lock:
+        if _usage["day"] != today:
+            _usage.update(day=today, n=0)
+        if _usage["n"] >= _DAILY_LIMIT:
+            raise GeminiDailyLimitError(f"Gemini 하루 호출 상한({_DAILY_LIMIT}) 초과")
+        _usage["n"] += 1
+
+
+def parse_json_list(raw: str) -> list[dict]:
+    """묶음 응답 파싱 — [..] 또는 {"items":[..]} 어느 쪽이든 첫 '['~마지막 ']' 배열의 dict 원소만 돌려준다.
+    배열이 없거나 JSON 이 깨졌으면 ValueError (호출자가 항목별 폴백)."""
+    match = re.search(r"\[.*\]", raw, re.DOTALL)
+    if not match:
+        raise ValueError("묶음 응답에 JSON 배열 없음")
+    try:
+        data = json.loads(match.group())
+    except json.JSONDecodeError as e:
+        raise ValueError(f"묶음 응답 JSON 파싱 실패: {e}") from e
+    return [x for x in data if isinstance(x, dict)]
 
 _MOCK_RESPONSES = {
     "analyzer": """{
@@ -70,11 +111,8 @@ def call_gemini(prompt: str, system: str = "", retries: int = 3, json_mode: bool
     config_kwargs: dict = {"system_instruction": system or None}
     if json_mode:
         config_kwargs["response_mime_type"] = "application/json"
-    # gemini-2.5-flash thinking 모드 끄기 — SDK 1.10+에서만 지원되는 옵션이라 모든 예외 흡수
-    try:
-        config_kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=0)
-    except Exception:
-        pass
+    # Flash-Lite 3.x 는 기본이 minimal thinking 이라 thinking_budget 을 따로 주지 않는다
+    # (공식 문서는 thinking_level 만 안내 — thinking_budget=0 수용 여부 미확인이라 제거)
     config = types.GenerateContentConfig(**config_kwargs)
 
     for attempt in range(retries):
@@ -82,10 +120,11 @@ def call_gemini(prompt: str, system: str = "", retries: int = 3, json_mode: bool
         if elapsed < _MIN_INTERVAL:
             time.sleep(_MIN_INTERVAL - elapsed)
 
+        _count_call()  # 상한 초과 시 예외 — 아래 재시도 루프 밖으로 그대로 나간다
         try:
             _last_call_time = time.time()
             response = _client.models.generate_content(
-                model="gemini-2.5-flash",
+                model=_MODEL,
                 contents=prompt,
                 config=config,
             )

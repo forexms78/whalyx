@@ -11,10 +11,11 @@ Gemini 호출 원칙:
 
 잡 주기:
   - investors / stocks_hot / recommendations: 10분 (Yahoo Finance만)
-  - investor_details: 1시간 (Yahoo Finance + Gemini × 8명)
-  - hot_stock_details: 1시간 (Yahoo Finance + Gemini × 12종목)
-  - market_driver (Gemini): 30분
-  - today_picks (FinBERT + Gemini): 6시간
+  - investor_details: 6시간 (Yahoo Finance + Gemini 1회로 8명 묶음)
+  - hot_stock_details: 6시간 (Yahoo Finance + Gemini 1회로 12종목 묶음)
+  - market_driver (Gemini): 4시간 · news_ai / etf_signals: 3시간
+  - today_picks (FinBERT + Gemini 1회로 9종목 묶음): 6시간
+  - Gemini 하루 호출은 gemini.py 의 GEMINI_DAILY_LIMIT(기본 450, 무료 500 RPD 대비)이 막는다
 """
 import asyncio
 import logging
@@ -123,28 +124,40 @@ async def refresh_recommendations():
 
 
 async def refresh_investor_details():
-    """투자자 8명 상세 + Gemini 인사이트 갱신 (1시간 주기)
-    순차 실행 — gemini.py의 4초 간격 보장으로 레이트 리밋 안전"""
+    """투자자 8명 상세 + Gemini 인사이트 갱신 (6시간 주기)
+    시세·뉴스는 투자자별로 모으고, 인사이트는 Gemini 1회로 묶어 받는다"""
     from backend.services.investors import get_all_investors
     from backend.services.financial import get_multiple_stocks_parallel
     from backend.services.news import fetch_investor_news
-    from backend.services.ai_summary import generate_investor_insight
-    from backend.services.db_cache import db_set
+    from backend.services.ai_summary import generate_investor_insights
+    from backend.services.db_cache import db_set, db_get_stale
 
-    investors = get_all_investors()
-    for inv in investors:
-        investor_id = inv["id"]
+    collected = {}  # id -> (inv, prices, news)
+    prev = {}       # id -> 직전 캐시 insight (묶음 호출 실패·누락 시 유지)
+    for inv in get_all_investors():
         try:
             tickers = [p["ticker"] for p in inv["portfolio"]]
             prices_task = get_multiple_stocks_parallel(tickers)
             news_task = _run_sync(fetch_investor_news, inv["name"])
-            prices, news = await asyncio.gather(prices_task, news_task)
+            prev_task = _run_sync(db_get_stale, f"investor_detail_{inv['id']}")
+            prices, news, cached = await asyncio.gather(prices_task, news_task, prev_task)
+            collected[inv["id"]] = (inv, prices, news)
+            prev[inv["id"]] = (cached or {}).get("insight")
+        except Exception as e:
+            logger.error(f"[FAIL] [scheduler] investor_detail_{inv['id']} 수집 실패: {e}")
 
-            news_titles = [n["title"] for n in news if n.get("title")]
-            insight = await _run_sync(
-                generate_investor_insight,
-                inv["name"], inv["firm"], inv["recent_moves"], news_titles,
-            )
+    insights = await _run_sync(generate_investor_insights, [
+        {
+            "id": investor_id, "name": inv["name"], "firm": inv["firm"],
+            "recent_moves": inv["recent_moves"],
+            "news_titles": [n["title"] for n in news if n.get("title")],
+            "prev_insight": prev.get(investor_id),
+        }
+        for investor_id, (inv, _, news) in collected.items()
+    ])
+
+    for investor_id, (inv, prices, news) in collected.items():
+        try:
             portfolio_with_prices = [
                 {
                     **holding,
@@ -155,7 +168,7 @@ async def refresh_investor_details():
                 }
                 for holding in inv["portfolio"]
             ]
-            result = {**inv, "portfolio": portfolio_with_prices, "news": news, "insight": insight}
+            result = {**inv, "portfolio": portfolio_with_prices, "news": news, "insight": insights[investor_id]}
             await _run_sync(db_set, f"investor_detail_{investor_id}", result)
             logger.info(f"[OK] [scheduler] investor_detail_{investor_id} 갱신 완료")
         except Exception as e:
@@ -163,31 +176,41 @@ async def refresh_investor_details():
 
 
 async def refresh_hot_stock_details():
-    """핫 종목 12개 상세 + Gemini 인사이트 갱신 (1시간 주기)
-    순차 실행 — gemini.py의 4초 간격 보장으로 레이트 리밋 안전"""
+    """핫 종목 12개 상세 + Gemini 인사이트 갱신 (6시간 주기)
+    시세·뉴스는 종목별로 모으고, 인사이트는 Gemini 1회로 묶어 받는다"""
     from backend.services.investors import get_hot_tickers
     from backend.services.financial import get_stock_data
     from backend.services.news import fetch_stock_news
-    from backend.services.ai_summary import generate_stock_insight
-    from backend.services.db_cache import db_set
+    from backend.services.ai_summary import generate_stock_insights
+    from backend.services.db_cache import db_set, db_get_stale
 
-    tickers = get_hot_tickers()
-    for ticker in tickers:
+    collected = {}  # ticker -> (data, news)
+    prev = {}       # ticker -> 직전 캐시 insight (묶음 호출 실패·누락 시 유지)
+    for ticker in get_hot_tickers():
         try:
             data_task = _run_sync(get_stock_data, ticker, "30d")
             news_task = _run_sync(fetch_stock_news, ticker)
-            data, news = await asyncio.gather(data_task, news_task)
+            prev_task = _run_sync(db_get_stale, f"stock_detail_{ticker}_30d")
+            data, news, cached = await asyncio.gather(data_task, news_task, prev_task)
+            if "error" not in data:
+                collected[ticker] = (data, news)
+                prev[ticker] = (cached or {}).get("insight")
+        except Exception as e:
+            logger.error(f"[FAIL] [scheduler] stock_detail_{ticker} 수집 실패: {e}")
 
-            if "error" in data:
-                continue
+    insights = await _run_sync(generate_stock_insights, [
+        {
+            "ticker": ticker, "name": data.get("name", ticker),
+            "change_pct": data.get("change_30d_pct") or 0,
+            "news_titles": [n["title"] for n in news if n.get("title")],
+            "prev_insight": prev.get(ticker),
+        }
+        for ticker, (data, news) in collected.items()
+    ])
 
-            news_titles = [n["title"] for n in news if n.get("title")]
-            insight = await _run_sync(
-                generate_stock_insight,
-                ticker, data.get("name", ticker),
-                data.get("change_30d_pct", 0), news_titles,
-            )
-            result = {**data, "news": news, "insight": insight}
+    for ticker, (data, news) in collected.items():
+        try:
+            result = {**data, "news": news, "insight": insights[ticker]}
             await _run_sync(db_set, f"stock_detail_{ticker}_30d", result)
             logger.info(f"[OK] [scheduler] stock_detail_{ticker} 갱신 완료")
         except Exception as e:
@@ -414,7 +437,7 @@ async def refresh_daily_signal():
 
 
 async def refresh_news_ai():
-    """전 자산군 뉴스 AI 분석 갱신 (1시간 주기, Gemini 포함)"""
+    """전 자산군 뉴스 AI 분석 갱신 (3시간 주기, Gemini 포함)"""
     from backend.services.news import fetch_market_news_all
     from backend.services.ai_summary import generate_news_analysis
     from backend.services.db_cache import db_set
@@ -555,7 +578,7 @@ async def refresh_foreign_flow():
 
 
 async def refresh_etf_signals():
-    """ETF/미장/국장 매수매도 시그널 (30분 주기, Gemini 배치 1회)"""
+    """ETF/미장/국장 매수매도 시그널 (3시간 주기, Gemini 배치 1회)"""
     from backend.services.etf_signals import get_etf_signals
     from backend.services.db_cache import db_set
     from backend.services.prediction_logger import save_etf_predictions
@@ -568,15 +591,21 @@ async def refresh_etf_signals():
         logger.error(f"[FAIL] [scheduler] etf_signals 갱신 실패: {e}")
 
 
+# ETF 상세 재사용 기간 — 해설이 있는 상세는 7일 동안 Gemini 를 다시 부르지 않는다
+ETF_DETAIL_REUSE_SEC = 7 * 86400
+# 6시간 주기 Gemini 잡의 기동 웜업 기준 — 이보다 오래된 캐시면 기동 시 1회 돈다
+_SIX_HOURS_SEC = 6 * 3600
+
+
 async def _refresh_etf_launches(market: str):
-    """ETF 신규상장 수집 → 목록 저장 + 티커 보유 상위 N개(DETAIL_PRECACHE_N) 상세 미리 캐시.
-    그 외 종목은 /etf-launches/{market}/{ticker} 엔드포인트가 미스 시 라이브 빌드한다.
+    """ETF 신규상장 수집 → 목록 저장 + 티커 보유 카드 전부 상세 미리 캐시.
+    /etf-launches/{market}/{ticker} 엔드포인트는 DB만 읽어 캐시에 없으면 404 이므로 목록에 보이는 카드는 모두 채운다.
     market: 'kr' | 'us'. 외부 소스가 비거나 막혀도 graceful(빈 구조 저장 안 함, 기존 캐시 유지)."""
     from backend.services.etf_launches import (
         collect_kr_launches, collect_us_launches, build_detail,
         KEY_KR, KEY_US,
     )
-    from backend.services.db_cache import db_set
+    from backend.services.db_cache import db_set, db_get, db_get_stale
     try:
         if market == "kr":
             result = await _run_sync(collect_kr_launches)
@@ -599,17 +628,27 @@ async def _refresh_etf_launches(market: str):
             f"(예정 {len(result['upcoming'])} / 최근 {len(result['recent'])})"
         )
 
-        # 상세 미리 캐시 — 상위 15개 중 티커 있는 항목(=상장 완료분)만.
+        # 상세 미리 캐시 — 티커 있는 카드 전부.
         # 신선 항목(ISIN 등 내부필드 포함)을 build_detail에 직접 넘겨 KR 구성종목 조회 가능케 함.
         for item in raw_top:
             ticker = (item.get("ticker") or "").strip()
             if not ticker:
                 continue  # 예정 건(티커 미정)은 상세 캐시 스킵 — 목록 카드로 충분
             try:
+                detail_key = f"etf_launch_detail_{market}_{ticker.upper()}"
+                # 해설이 있는 상세는 7일 동안 재빌드하지 않는다 — 상세 1건=Gemini 1회, 상장 해설은 잘 안 바뀐다.
+                # 다시 만드는 경우: 해설이 빔(Gemini 실패) · 예정→상장처럼 상태가 바뀜 · 상장했는데 구성종목이 비어 있음.
+                fresh = await _run_sync(db_get, detail_key, ETF_DETAIL_REUSE_SEC)
+                if (fresh and fresh.get("ai_explanation")
+                        and fresh.get("status") == item.get("status")
+                        and (fresh.get("holdings") or item.get("status") != "recent")):
+                    continue
                 detail = await _run_sync(build_detail, market, ticker, item)
-                await _run_sync(
-                    db_set, f"etf_launch_detail_{market}_{ticker.upper()}", detail,
-                )
+                if not detail.get("ai_explanation"):
+                    # 이번 해설 생성이 실패했으면 7일 지난 직전 상세의 해설이라도 이어받는다
+                    old = await _run_sync(db_get_stale, detail_key) or {}
+                    detail["ai_explanation"] = old.get("ai_explanation") or ""
+                await _run_sync(db_set, detail_key, detail)
             except Exception as e:
                 logger.warning(f"[scheduler] etf_launch_detail {market}/{ticker} 실패: {e}")
     except Exception as e:
@@ -693,8 +732,8 @@ async def send_telegram_evening():
 
 async def warm_all_caches():
     """앱 시작 시 캐시 웜업 — Gemini 없는 데이터 전부 즉시 갱신
-    Gemini 잡(daily_signal·news_ai·investor_details·hot_stock_details·market_driver·today_picks)은
-    DB 미스 시에만 즉시 1회 실행 (첫 배포 빈 화면 방지), 이후 스케줄러가 주기적으로 갱신"""
+    Gemini 잡(daily_signal·news_ai·market_driver·today_picks 등)은 DB 미스 시에만 즉시 1회 실행 (첫 배포 빈 화면 방지),
+    investor_details·hot_stock_details 는 캐시가 6시간보다 오래돼도 1회 실행. 이후 스케줄러가 주기적으로 갱신"""
     logger.info("[WARMUP] [scheduler] 캐시 웜업 시작...")
     await asyncio.gather(
         refresh_investors(),
@@ -748,6 +787,17 @@ async def warm_all_caches():
         logger.info("[WARMUP] [scheduler] holdings_13f DB 미스 → 즉시 1회 실행")
         asyncio.create_task(refresh_holdings_13f())
 
+    # investor_details·hot_stock_details 는 6시간 interval 이라 6시간 안에 재시작이 반복되면 영영 돌지 않는다
+    # → 대표 키가 없거나 6시간보다 오래됐으면 기동 시 1회 실행
+    from backend.services.db_cache import db_get
+    from backend.services.investors import get_all_investors, get_hot_tickers
+    if not await _run_sync(db_get, f"investor_detail_{get_all_investors()[0]['id']}", _SIX_HOURS_SEC):
+        logger.info("[WARMUP] [scheduler] investor_details 미스/6시간 경과 → 즉시 1회 실행")
+        asyncio.create_task(refresh_investor_details())
+    if not await _run_sync(db_get, f"stock_detail_{get_hot_tickers()[0]}_30d", _SIX_HOURS_SEC):
+        logger.info("[WARMUP] [scheduler] hot_stock_details 미스/6시간 경과 → 즉시 1회 실행")
+        asyncio.create_task(refresh_hot_stock_details())
+
     el_kr_cached = await _run_sync(db_get_stale, "etf_launches_kr")
     if not el_kr_cached:
         logger.info("[scheduler] etf_launches_kr DB 미스 — 즉시 1회 실행")
@@ -773,11 +823,11 @@ def create_scheduler() -> AsyncIOScheduler:
     scheduler.add_job(refresh_rates,         "interval", minutes=30, id="rates",         max_instances=1)
     scheduler.add_job(refresh_realestate,    "interval", hours=1,    id="realestate",    max_instances=1)
     # ── Gemini 포함 (긴 주기, 4초 간격 자동 적용) ───────────
-    scheduler.add_job(refresh_investor_details,  "interval", hours=1,  id="investor_details",  max_instances=1)
-    scheduler.add_job(refresh_hot_stock_details, "interval", hours=1,  id="hot_stock_details", max_instances=1)
-    scheduler.add_job(refresh_news_ai,           "interval", hours=1,  id="news_ai",           max_instances=1)
-    scheduler.add_job(refresh_market_driver,     "interval", minutes=30, id="market_driver",   max_instances=1)
-    scheduler.add_job(refresh_etf_signals,       "interval", minutes=30, id="etf_signals",     max_instances=1)
+    scheduler.add_job(refresh_investor_details,  "interval", hours=6,  id="investor_details",  max_instances=1)
+    scheduler.add_job(refresh_hot_stock_details, "interval", hours=6,  id="hot_stock_details", max_instances=1)
+    scheduler.add_job(refresh_news_ai,           "interval", hours=3,  id="news_ai",           max_instances=1)
+    scheduler.add_job(refresh_market_driver,     "interval", hours=4,  id="market_driver",   max_instances=1)
+    scheduler.add_job(refresh_etf_signals,       "interval", hours=3,  id="etf_signals",     max_instances=1)
     scheduler.add_job(refresh_daily_signal,     "interval", hours=6,  id="daily_signal",      max_instances=1)
     scheduler.add_job(refresh_today_picks,       "interval", hours=6,  id="today_picks",       max_instances=1)
     scheduler.add_job(refresh_etf_launches_kr,   "interval", hours=6,  id="etf_launches_kr",   max_instances=1)

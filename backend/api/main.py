@@ -1,6 +1,8 @@
 import asyncio
+import hashlib
 import hmac
 import os
+import threading
 import time
 from contextlib import asynccontextmanager
 from concurrent.futures import ThreadPoolExecutor
@@ -60,7 +62,7 @@ def health_check():
 
 
 def _require_admin_token(x_admin_token: str | None = Header(None, alias="X-Admin-Token")):
-    """진단용 /debug/* 보호 — ADMIN_TOKEN 이 비어 있으면 거부(fail closed)"""
+    """진단용 /debug/*·수동 갱신 /admin/* 보호 — ADMIN_TOKEN 이 비어 있으면 거부(fail closed)"""
     expected = os.getenv("ADMIN_TOKEN", "")
     if not expected or not hmac.compare_digest((x_admin_token or "").encode(), expected.encode()):
         raise HTTPException(status_code=401, detail="invalid admin token")
@@ -470,9 +472,8 @@ async def etf_launches_us():
 
 @app.get("/etf-launches/{market}/{ticker}")
 async def etf_launch_detail(market: str, ticker: str):
-    """ETF 신규상장 상세(구성종목+AI 해설).
-    스케줄러가 상위 N개를 미리 캐시하고, 그 외 종목은 DB 미스 시 즉시 라이브 빌드 후 캐시한다
-    (사전캐시에 없는 최근상장 종목도 클릭 시 구성종목+해설이 표시되도록)."""
+    """ETF 신규상장 상세(구성종목+AI 해설) — DB-Only.
+    스케줄러가 미리 채운 종목만 보여 준다. 캐시에 없으면 404(외부 수집·Gemini 를 요청마다 돌리지 않는다)."""
     market = market.lower()
     if market not in ("kr", "us"):
         raise HTTPException(status_code=404, detail="market은 kr 또는 us")
@@ -481,43 +482,12 @@ async def etf_launch_detail(market: str, ticker: str):
     cached = await _run(db_get_stale, cache_key)
     if cached:
         return cached
-
-    # DB 미스 — 라이브 빌드(구성종목+Gemini 해설) 후 캐시. 실패해도 빈 구조 graceful 반환.
-    from backend.services.etf_launches import build_detail
-    detail = await _run(build_detail, market, tk, None)
-    if detail.get("holdings") or detail.get("ai_explanation"):
-        await _run(db_set, cache_key, detail)
-    return detail
+    raise HTTPException(status_code=404, detail="상세 정보가 아직 준비되지 않았습니다")
 
 
-_LAST_ADMIN_REFRESH_AT: float = 0.0
-_ADMIN_REFRESH_COOLDOWN_SEC = 60.0
-
-
-@app.post("/admin/refresh-etf-signals")
-async def admin_refresh_etf_signals(
-    x_admin_token: str | None = Header(None, alias="X-Admin-Token"),
-):
-    """수동 ETF 시그널 강제 갱신 — 30분 주기 잡 사이에 즉시 캐시 재빌드.
-
-    인증:
-      - `ADMIN_TOKEN` ENV 설정 시: `X-Admin-Token` 헤더 값 일치 필수
-      - 미설정 시: 60초 쿨다운만 적용 (남용 방지)
-    """
-    global _LAST_ADMIN_REFRESH_AT
-
-    expected = os.getenv("ADMIN_TOKEN")
-    if expected:
-        if x_admin_token != expected:
-            raise HTTPException(status_code=401, detail="invalid admin token")
-    else:
-        now = time.time()
-        elapsed = now - _LAST_ADMIN_REFRESH_AT
-        if elapsed < _ADMIN_REFRESH_COOLDOWN_SEC:
-            wait = int(_ADMIN_REFRESH_COOLDOWN_SEC - elapsed)
-            raise HTTPException(status_code=429, detail=f"cooldown {wait}s remaining")
-        _LAST_ADMIN_REFRESH_AT = now
-
+@app.post("/admin/refresh-etf-signals", dependencies=[Depends(_require_admin_token)])
+async def admin_refresh_etf_signals():
+    """수동 ETF 시그널 강제 갱신 — 30분 주기 잡 사이에 즉시 캐시 재빌드. X-Admin-Token 필수."""
     from backend.services.scheduler import refresh_etf_signals
     await refresh_etf_signals()
 
@@ -533,28 +503,9 @@ async def admin_refresh_etf_signals(
     }
 
 
-@app.post("/admin/refresh-daily-signal")
-async def admin_refresh_daily_signal(
-    x_admin_token: str | None = Header(None, alias="X-Admin-Token"),
-):
-    """수동 데일리 시그널 강제 갱신 — 6시간 주기 잡 사이에 캐시 즉시 재빌드.
-
-    인증은 /admin/refresh-etf-signals와 동일 규칙(ADMIN_TOKEN 또는 60초 쿨다운).
-    """
-    global _LAST_ADMIN_REFRESH_AT
-
-    expected = os.getenv("ADMIN_TOKEN")
-    if expected:
-        if x_admin_token != expected:
-            raise HTTPException(status_code=401, detail="invalid admin token")
-    else:
-        now = time.time()
-        elapsed = now - _LAST_ADMIN_REFRESH_AT
-        if elapsed < _ADMIN_REFRESH_COOLDOWN_SEC:
-            wait = int(_ADMIN_REFRESH_COOLDOWN_SEC - elapsed)
-            raise HTTPException(status_code=429, detail=f"cooldown {wait}s remaining")
-        _LAST_ADMIN_REFRESH_AT = now
-
+@app.post("/admin/refresh-daily-signal", dependencies=[Depends(_require_admin_token)])
+async def admin_refresh_daily_signal():
+    """수동 데일리 시그널 강제 갱신 — 6시간 주기 잡 사이에 캐시 즉시 재빌드. X-Admin-Token 필수."""
     # daily_signal 모듈 인메모리 캐시도 무효화 (DB 캐시는 refresh_daily_signal이 덮어씀)
     from backend.services import daily_signal as ds
     ds._signal_cache = None
@@ -625,7 +576,8 @@ async def foreign_flow_by_ticker(ticker: str):
         return cached
     result = await _run(get_foreign_flow_by_ticker, ticker)
     if "error" in result and not result.get("flow"):
-        raise HTTPException(status_code=502, detail=result.get("error", "조회 실패"))
+        print(f"[foreign-flow] {ticker} 조회 실패: {result.get('error')}")
+        raise HTTPException(status_code=502, detail="외국인 매매 조회 실패")
     await _run(db_set, cache_key, result)
     return result
 
@@ -790,7 +742,8 @@ def _summary_sync() -> dict:
         lr = sb.table("failure_analyses").select("id", count="exact").eq("active", True).execute()
         out["active_lessons"] = lr.count or 0
     except Exception as e:
-        out["error"] = str(e)
+        print(f"[review] summary 실패: {e}")
+        out["error"] = "회고 데이터를 불러오지 못했습니다"
     return out
 
 
@@ -837,7 +790,8 @@ def _failures_sync(limit: int) -> list:
             .execute()
         return r.data or []
     except Exception as e:
-        return [{"error": str(e)}]
+        print(f"[review] failures 실패: {e}")
+        return []
 
 
 @app.get("/review/failures")
@@ -908,22 +862,75 @@ async def review_weekly_trend():
 # My Lab (GitHub stock78 분석 파일 연동)
 # ─────────────────────────────────────────────
 
-def _require_mylab(x_mylab_password: str | None = Header(None, alias="X-MyLab-Password")):
-    """My Lab 읽기 보호 — 헤더 값은 encodeURIComponent 된 비밀번호(한글 암호도 헤더에 실을 수 있게)"""
-    from urllib.parse import unquote
+# ponytail: 메모리 dict — 서버 1대·재시작 시 초기화. 인스턴스를 늘리면 Redis·DB 로 옮긴다.
+# 대입 제한은 /mylab/auth(새 로그인)에만 건다. 읽기는 출입증만 보므로, 공격이 이어지는 동안
+# 새 로그인만 막히고 이미 받은 출입증은 계속 쓴다.
+_AUTH_FAILS: dict[str, list[float]] = {}
+_AUTH_LOCK = threading.Lock()
+_AUTH_WINDOW_SEC = 600
+_AUTH_MAX_FAILS = 5
+_AUTH_MAX_FAILS_ALL = 30
+_MYLAB_TOKEN_TTL_SEC = 12 * 3600
+
+
+def _client_ip(request: Request) -> str:
+    """Render 앞단 → X-Forwarded-For 첫 값, 없으면 직접 연결 주소.
+    첫 값은 클라이언트가 지어낼 수 있다(위조 가능) — 그래서 IP 별 제한이 아니라 전체 합산 상한이 진짜 방어다."""
+    xff = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+    return xff or (request.client.host if request.client else "")
+
+
+def _mylab_token_sig(exp: str) -> str | None:
+    """만료 시각 서명 — 키를 비밀번호에서 유도하므로 비밀번호가 바뀌면 기존 출입증은 저절로 무효. 서버 비밀번호가 비면 None."""
+    from backend.services import mylab
+    if not mylab.MYLAB_PASSWORD:
+        return None
+    key = hashlib.sha256(("mylab-token:" + mylab.MYLAB_PASSWORD).encode("utf-8", "surrogatepass")).digest()
+    return hmac.new(key, exp.encode(), hashlib.sha256).hexdigest()
+
+
+def _issue_mylab_token() -> str:
+    exp = str(int(time.time()) + _MYLAB_TOKEN_TTL_SEC)
+    return f"{exp}.{_mylab_token_sig(exp)}"
+
+
+def _check_mylab_password(request: Request, pw) -> bool:
+    """IP 별 10분 실패 5회, 전체 합산 30회 넘으면 429(맞는 비밀번호도 막는다). 성공하면 그 IP 기록을 지운다."""
     from backend.services.mylab import check_password
-    if not check_password(unquote(x_mylab_password or "")):
-        raise HTTPException(status_code=401, detail="비밀번호가 필요합니다")
+    ip, now = _client_ip(request), time.time()
+    with _AUTH_LOCK:
+        fails = [t for t in _AUTH_FAILS.get(ip, []) if now - t < _AUTH_WINDOW_SEC]
+        all_fails = [t for t in _AUTH_FAILS.get("*", []) if now - t < _AUTH_WINDOW_SEC]
+        if len(fails) >= _AUTH_MAX_FAILS or len(all_fails) >= _AUTH_MAX_FAILS_ALL:
+            raise HTTPException(status_code=429, detail="시도가 너무 많습니다. 잠시 후 다시 시도하세요")
+        if check_password(pw):
+            _AUTH_FAILS.pop(ip, None)
+            return True
+        if pw:  # 빈 값은 추측이 아니라 세지 않는다
+            fails.append(now)
+            _AUTH_FAILS[ip] = fails
+            _AUTH_FAILS["*"] = all_fails + [now]
+            if len(_AUTH_FAILS) > 1000:  # 지어낸 IP 로 dict 가 불어나지 않게 지난 기록 정리
+                for k in [k for k, v in _AUTH_FAILS.items() if now - v[-1] >= _AUTH_WINDOW_SEC]:
+                    del _AUTH_FAILS[k]
+        return False
+
+
+def _require_mylab(x_mylab_token: str | None = Header(None, alias="X-MyLab-Token")):
+    """My Lab 읽기 보호 — 'exp.서명' 출입증의 만료·서명만 확인(대입 제한을 거치지 않는다)"""
+    exp, _, sig = (x_mylab_token or "").partition(".")
+    expected = _mylab_token_sig(exp) if exp.isascii() and exp.isdigit() else None
+    if not expected or int(exp) <= time.time() or not hmac.compare_digest(sig.encode(), expected.encode()):
+        raise HTTPException(status_code=401, detail="다시 로그인하세요")
 
 
 @app.post("/mylab/auth")
 async def mylab_auth(request: Request):
-    """My Lab 비밀번호 인증 — MYLAB_PASSWORD 환경변수와 비교"""
-    from backend.services.mylab import check_password
+    """My Lab 비밀번호 인증 — 맞으면 12시간짜리 출입증을 돌려준다"""
     body = await request.json()
     pw = body.get("password", "")
-    if check_password(pw):
-        return {"ok": True}
+    if _check_mylab_password(request, pw):
+        return {"ok": True, "token": _issue_mylab_token()}
     raise HTTPException(status_code=401, detail="비밀번호가 틀렸습니다")
 
 
